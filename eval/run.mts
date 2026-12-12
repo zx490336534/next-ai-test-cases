@@ -19,6 +19,8 @@ type Trial = {
   id: string; repeat: boolean; variant: Variant; complex: boolean;
   elapsedMs: number; firstMs: number | null; failed: number; limited: number;
   cases: TestCaseItem[]; raw: unknown[]; usage: ModelUsage;
+  coverage?: ReturnType<typeof trialScore>;
+  questions?: string[];
 };
 
 const variants: Variant[] = ['baseline', 'single', 'serial', 'parallel', 'without-source'];
@@ -112,6 +114,7 @@ async function run() {
     let failed = 0;
     let limited = 0;
     const cases: TestCaseItem[] = [];
+    let questions: string[] | undefined;
     const raw: unknown[] = [];
     const signal = AbortSignal.timeout(12 * 60_000);
     const live = createModel(config, signal);
@@ -150,6 +153,7 @@ async function run() {
           },
         };
         function emit(event: GenerationEvent) {
+          if (event.type === 'complete') questions = event.questions;
           if (event.type === 'module' || (event.type === 'complete' && event.mindMap)) {
             const map = event.mindMap!;
             const root = event.type === 'module' ? { data: { text: '@测试用例' }, children: [map] } : map;
@@ -173,10 +177,11 @@ async function run() {
     }
 
     const trial: Trial = { id: fixture.id, repeat, variant, complex: fixture.complex,
-      elapsedMs: performance.now() - start, firstMs, failed, limited, usage, cases, raw };
+      elapsedMs: performance.now() - start, firstMs, failed, limited, usage, cases, raw, questions };
+    const coverage = trialScore(fixture, trial);
+    trial.coverage = coverage;
     // A concurrent failure must not displace an already completed sample.
     await publish(failed ? resultFile + '.failed' : resultFile, JSON.stringify(trial, null, 2));
-    const coverage = score(fixture, cases);
     console.log(fixture.id + (repeat ? ' again' : ''), variant, cases.length, coverage.covered + '/' + coverage.total, 'failures', failed,
       'calls', usage.calls, 'seconds', Math.round(trial.elapsedMs / 1000));
   }
@@ -199,6 +204,14 @@ function score(fixture: Fixture, cases: TestCaseItem[]) {
   return { covered: fixture.checks.length - missing.length, total: fixture.checks.length, missing: missing.map(([name]) => name), invalid, unsupported };
 }
 
+function trialScore(fixture: Fixture, trial: Trial) {
+  const invalidWithoutGate = trial.raw.reduce<number>((count, output) => {
+    const parsed = casesSchema.safeParse(output);
+    return count + (parsed.success ? score(fixture, parsed.data.cases).invalid : 1);
+  }, 0);
+  return { ...score(fixture, trial.cases), invalidWithoutGate };
+}
+
 async function report() {
   const runId = process.argv[3] ?? await readOptional(join(resultsDirectory, 'latest')) ?? 'legacy';
   if (runId !== 'legacy' && !/^[a-f0-9]{64}$/.test(runId)) throw new Error('Invalid experiment ID');
@@ -214,11 +227,9 @@ async function report() {
         const raw = await readOptional(path) ?? await readOptional(path + '.failed');
         if (!raw) continue;
         const trial: Trial = JSON.parse(raw);
-        const invalidWithoutGate = trial.raw.reduce<number>((count, output) => {
-          const parsed = casesSchema.safeParse(output);
-          return count + (parsed.success ? score(fixture, parsed.data.cases).invalid : 1);
-        }, 0);
-        details.push({ id: fixture.id, repeat, ...score(fixture, trial.cases), invalidWithoutGate, ...trial.usage,
+        const coverage = runId !== 'legacy' && trial.coverage ? trial.coverage : trialScore(fixture, trial);
+        details.push({ id: fixture.id, repeat, ...coverage, ...trial.usage,
+          caseCount: trial.cases.length, questions: trial.questions ?? [],
           elapsedMs: Math.round(trial.elapsedMs), firstMs: trial.firstMs === null ? null : Math.round(trial.firstMs),
           failed: trial.failed, limited: trial.limited, complex: fixture.complex });
       }

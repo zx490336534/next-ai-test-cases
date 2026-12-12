@@ -73,7 +73,7 @@ test('lists safe MCP metadata and loads only selected MCP and installed Skill ID
     if (req.url === '/v1/chat/completions') {
       const input = JSON.parse(request.messages.at(-1).content);
       modelInputs.push(input);
-      const result = input.tree ? { assistantReply: '核对完毕', operations: [] } : { summary: '已生成', cases: [fixtureCase] };
+      const result = input.tree ? { assistantReply: '核对完毕', operations: [] } : { summary: '已生成', cases: [{ ...fixtureCase, basis: input.documents[0].text.slice(0, 10) }] };
       res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ choices: [{ message: { content: JSON.stringify(result) } }] }));
       return;
     }
@@ -137,6 +137,7 @@ test('lists safe MCP metadata and loads only selected MCP and installed Skill ID
   assert.equal(first.error, undefined);
   assert.equal(modelInputs[0].documents?.[0].text, longDocument.slice(0, 16_000));
   assert.match(JSON.stringify(first.messages.at(-1)?.parts), /第 1 至 16000 个字符/);
+  assert.match(JSON.stringify(first.messages.at(-1)?.parts), /继续读原文/);
   const currentMindMap = buildMindMap([fixtureCase]);
   const { snapshot } = await validateWorkspaceSave(JSON.parse(JSON.stringify({ version: 0, messages: first.messages, mindMap: currentMindMap })));
   const resumed = new Chat({ messages: snapshot.messages, transport });
@@ -145,6 +146,8 @@ test('lists safe MCP metadata and loads only selected MCP and installed Skill ID
   assert.equal(modelInputs[1].documents?.[0].text, longDocument.slice(16_000, 32_000));
   await resumed.sendMessage({ text: '按照原文末尾补上例外规则' }, { body: { currentMindMap, extensions } });
   assert.equal(modelInputs[2].documents?.[0].text, longDocument.slice(-16_000));
+  assert.match(JSON.stringify(resumed.messages.at(-1)?.parts), /已读到文档末尾/);
+  assert.doesNotMatch(JSON.stringify(resumed.messages.at(-1)?.parts), /继续读原文/);
   const reads = calls.length;
   await resumed.sendMessage({ text: '把邀请用例改为 P0' }, { body: { currentMindMap, extensions } });
   assert.equal(calls.length, reads);
@@ -189,7 +192,7 @@ test('passes the uploaded Skill text and references to both generation and edit 
       { anchor: '用例', text: '可以帮我检查用例的所有覆盖吗？' },
       { anchor: '风控等级', text: '风控等级超过三级时应该拒绝吗？' },
     ];
-    const content = input.tree ? { assistantReply: '完成检查。', operations: [], followUps } : { summary: '已生成。', cases: [fixtureCase], followUps };
+    const content = input.tree ? { assistantReply: '完成检查。', operations: [], followUps } : { summary: '已生成。', cases: [{ ...fixtureCase, basis: input.requirement }], followUps };
     res.setHeader('Content-Type', 'application/json');
     res.end(JSON.stringify({
       choices: [{ message: { content: JSON.stringify(content) } }],

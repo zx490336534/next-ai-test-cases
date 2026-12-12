@@ -1,6 +1,6 @@
 import { isTextUIPart, type UIMessage } from 'ai';
 import { z } from 'zod';
-import { maxRequirementLength } from './contracts';
+import { maxRequirementLength, questionsSchema, requirementSchema } from './contracts';
 import { followUpsSchema } from './follow-ups';
 import type { GenerationEvent, GenerationRetry } from './generation';
 import { materialLimit, materialSourcesSchema, requirementLinks, type MaterialSource } from './material-snapshot';
@@ -12,6 +12,9 @@ export type ConversationEvent =
 
 const count = z.number().int().nonnegative();
 export const conversationMetadataSchema = z.object({
+  questions: questionsSchema.optional(),
+  pendingRequirement: requirementSchema.optional(),
+  interruption: z.string().max(300).optional(),
   followUps: followUpsSchema.optional(),
   materialSources: materialSourcesSchema.optional(),
   execution: z.object({
@@ -57,9 +60,15 @@ export function conversationText(message: ConversationMessage) {
   return message.parts.filter(isTextUIPart).map(({ text }) => text).join('').trim();
 }
 
+export function answeredRequirement(previous: ConversationMessage | undefined, answer: string) {
+  const pending = previous?.metadata?.pendingRequirement;
+  return pending ? pending + '\n用户补充：' + answer : answer;
+}
+
 export function conversationTranscript(messages: ConversationMessage[]) {
   const transcript = messages.filter(({ role }) => role !== 'system')
-    .map((message) => ({ role: message.role, content: conversationText(message) }))
+    .map((message) => ({ role: message.role, content: [conversationText(message),
+      ...(message.role === 'assistant' ? message.metadata?.questions ?? [] : [])].join('\n').trim() }))
     .filter(({ content }) => content && content.length <= maxRequirementLength);
   const original = transcript.find(({ role }) => role === 'user');
   const originalRequirement = original && !transcript.slice(-12).includes(original) ? original.content : undefined;

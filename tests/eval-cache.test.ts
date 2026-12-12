@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { appendFile, cp, mkdtemp, mkdir, rm, symlink, writeFile } from 'node:fs/promises';
+import { appendFile, cp, mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
@@ -28,14 +28,15 @@ test('evaluation resumes successful trials only for the same inputs and retains 
   const gateway = createServer(async (req, res) => {
     const chunks: Buffer[] = [];
     for await (const chunk of req) chunks.push(chunk);
-    calls.push(JSON.parse(Buffer.concat(chunks).toString()).model);
+    const request = JSON.parse(Buffer.concat(chunks).toString());
+    calls.push(request.model);
     if (failNext) {
       failNext = false;
       res.writeHead(429).end();
       return;
     }
     const content = JSON.stringify({ summary: '完成', cases: [{
-      id: 'case', category: '邀请', precondition: '已有邀请', topic: '取消邀请', priority: 'P2',
+      id: 'case', basis: JSON.parse(request.messages.at(-1).content).requirement, category: '邀请', precondition: '已有邀请', topic: '取消邀请', priority: 'P2',
       steps: '1. 点击取消', expected: '1. 邀请已撤销',
     }] });
     res.setHeader('Content-Type', 'application/json');
@@ -70,7 +71,13 @@ test('evaluation resumes successful trials only for the same inputs and retains 
   assert.equal(current.details[0].failed, 0);
   assert.equal(current.details[0].covered, 0);
   assert.notEqual(current.runId, previous);
+  const validator = join(cwd, 'src/lib/agent/mindMap.ts');
+  const source = await readFile(validator, 'utf8');
+  await writeFile(validator, source.replace('符合预期', '邀请已撤销'));
   const historical = JSON.parse(await run('second', 'report', previous)).find((row: { variant: string }) => row.variant === 'single');
+  await writeFile(validator, source);
+  assert.equal(historical.details[0].invalid, 0);
+  assert.equal(historical.details[0].invalidWithoutGate, 0);
   assert.equal(historical.runId, previous);
   assert.equal(historical.details[0].covered, 1);
   assert.ok(!JSON.stringify(current).includes('fixture-key-only'));
@@ -82,4 +89,5 @@ test('evaluation resumes successful trials only for the same inputs and retains 
   const legacy = JSON.parse(await run('second', 'report', 'legacy')).find((row: { variant: string }) => row.variant === 'single');
   assert.equal(legacy.model, null);
   assert.equal(legacy.details.length, 1);
+  assert.equal(legacy.details[0].covered, 0);
 });

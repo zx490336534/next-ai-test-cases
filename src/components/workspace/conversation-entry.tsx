@@ -25,6 +25,15 @@ export function ConversationEntry({ message, running }: { message: ConversationM
       <div className={user ? 'rounded-xl rounded-br-sm bg-[#eeedfb] px-3.5 py-2.5 text-[#363451]' : 'text-[#25283d]'}>
         <div className={'mb-1 text-xs font-semibold ' + (user ? 'text-[#57528a]' : 'text-[#5752a3]')}>{user ? '你' : 'AI 助手'}</div>
         {text ? <p className="wrap-anywhere whitespace-pre-wrap text-sm leading-6">{text}</p> : null}
+        {message.metadata?.interruption && <p className="text-sm text-amber-800">{message.metadata.interruption}</p>}
+        {message.metadata?.questions?.length ? (
+          <section aria-label="待确认" className="mt-2 rounded-lg border border-[#dcd9ef] bg-[#f7f6fe] p-3 text-sm leading-6">
+            <h3 className="font-semibold text-[#454080]">待确认</h3>
+            <ol className="mt-1 list-decimal space-y-1 pl-5 wrap-anywhere">
+              {message.metadata.questions.map((question, index) => <li key={index}>{question}</li>)}
+            </ol>
+          </section>
+        ) : null}
         {tools.length > 0 ? (
           <details className="group/steps mt-2" open={running || hasUnfinishedStep}>
             <summary className="flex w-fit cursor-pointer list-none items-center gap-1.5 rounded text-xs leading-5 text-[#697084] hover:text-[#5752a3] focus-visible:outline-[#5752a3] [&::-webkit-details-marker]:hidden">

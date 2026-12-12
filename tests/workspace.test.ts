@@ -47,6 +47,24 @@ test('normalizes stable IDs and legacy tags without treating ordinary P0-prefixe
   assert.notEqual(a.id, b.id);
 });
 
+test('renaming both the root and a module preserves case levels and export fields', () => {
+  const tree = structuredClone(map);
+  tree.data.text = '验收';
+  tree.children[0].data.text = '订单';
+  assert.deepEqual(readMindMap(normalizeMindMap(tree)), readMindMap(map));
+  const legacy = { data: { text: '订单' }, children: tree.children[0].children };
+  const normalized = normalizeMindMap(legacy);
+  assert.deepEqual(normalizeMindMap(normalized), normalized);
+  assert.deepEqual(readMindMap(normalized), readMindMap(map));
+});
+
+test('step numbering keeps leading times, prices and IP addresses intact', () => {
+  const testCase = validateCaseContent({ ...row, steps: '09:30 提交订单\n2.打开详情', expected: '1.5 元到账\n127.0.0.1 可见' });
+  assert.equal(testCase.steps, '1. 09:30 提交订单\n2. 打开详情');
+  assert.equal(testCase.expected, '1. 1.5 元到账\n2. 127.0.0.1 可见');
+  assert.deepEqual(validateCaseContent(testCase), testCase);
+});
+
 test('rejects empty, mismatched, misnumbered and placeholder results', () => {
   for (const sample of [
     { ...row, steps: '' }, { ...row, steps: '第一项\n第二项' }, { ...row, expected: '2. 错误编号' },
@@ -80,7 +98,7 @@ test('keeps successful modules, retries only failed modules, and rejects changed
     };
     seen.push(targetModule.title);
     if (targetModule.title === '支付' && failPayment) throw new Error();
-    return { summary: '完成', cases: [{ ...row, category: targetModule.title }] };
+    return { summary: '完成', cases: [{ ...row, basis: snapshot.requirement, category: targetModule.title }] };
   });
   const events: GenerationEvent[] = [];
   const input = { model: fake, materials: snapshot, concurrency: 2 as const, signal: signal(), emit: (event: GenerationEvent) => events.push(event) };
@@ -105,7 +123,7 @@ test('cancellation in the first module stops the rest of a serial run', async ()
     if (!targetModule) return { summary: '计划', modules: ['a', 'b'].map((title) => ({ title, id: title, description: '', riskPoints: [] })) };
     calls.push(targetModule.title);
     abort.abort();
-    return { summary: '完成', cases: [{ ...row, category: targetModule.title }] };
+    return { summary: '完成', cases: [{ ...row, basis: snapshot.requirement, category: targetModule.title }] };
   });
   await assert.rejects(runGeneration({ model: fake, materials: snapshot, concurrency: 1, signal: abort.signal, emit: () => undefined }), /aborted/);
   assert.deepEqual(calls, ['a']);
@@ -308,4 +326,116 @@ test('splits paired legacy groups without overwriting ambiguous older details', 
   const retained = normalizeMindMap(tree);
   assert.equal(retained.children[0].children[0].children[0].children.length, 1);
   assert.equal(readMindMap(retained).cases[0].expected, '2. 展示付款金额');
+});
+
+test('a single source check restores verified quotes and fills only supported coverage gaps', async () => {
+  const requirement = '订单详情展示付款金额。访客不可查看订单详情。';
+  const events: GenerationEvent[] = [];
+  let calls = 0;
+  const gateway = model((input) => {
+    calls++;
+    if (calls === 1) return { summary: '初稿', cases: [
+      { ...row, basis: '订单显示已付价格' },
+      { ...row, topic: '过期订单自动退款', basis: '自动退款', expected: '1. 自动退款' },
+    ] };
+    const { candidates, gaps } = JSON.parse(input);
+    assert.equal(candidates.length, 2);
+    assert.ok(gaps.includes('访客不可查看订单详情'));
+    const visitor = { id: 'guest', topic: '访客访问', category: '订单', priority: 'P0', precondition: '访客身份',
+      basis: '访客不可查看订单详情', checks: [
+        { action: '访问订单详情', expected: '拒绝访问' }, { action: '查看返回内容', expected: '不包含订单金额' },
+      ] };
+    return { matches: [{ index: 0, basis: '订单详情展示付款金额' }, { index: 1, basis: '自动退款' }],
+      additions: [visitor, { ...visitor, topic: '不同标题相同步骤' }, { ...row, basis: '不存在的规则' }] };
+  });
+  await runGeneration({ model: gateway, materials: { ...snapshot, requirement }, signal: signal(), concurrency: 0, emit: (e) => events.push(e) });
+  assert.equal(calls, 2);
+  const done = events.find((e) => e.type === 'complete')!;
+  assert.match(done.questions![0], /自动退款/);
+  const cases = readMindMap(done.mindMap!).cases;
+  assert.deepEqual(cases.map((item) => item.topic), ['打开订单', '访客访问']);
+  assert.equal(cases[1].expected, '1. 拒绝访问\n2. 不包含订单金额');
+  assert.equal(cases[1].steps, '1. 访问订单详情\n2. 查看返回内容');
+});
+
+test('a request for clarification cannot mutate an existing map or create an empty plan', async () => {
+  const questions = ['退款申请的有效期是多久？'];
+  const reply = await chatAndUpdateMindMap(model(() => ({
+    assistantReply: '修改完成', operations: [{ op: 'remove', id: rootCases()[0].data.uid }], questions,
+  })), { currentMindMap: map, messages: [{ role: 'user', content: '把退款超时的用例改一下' }] });
+  assert.equal(reply.mindMap, map);
+  assert.deepEqual(reply.questions, questions);
+  const events: GenerationEvent[] = [];
+  await runGeneration({ model: model(() => ({ summary: '请确认期限', modules: [], questions })), materials: snapshot,
+    concurrency: 2, signal: signal(), emit: (event) => events.push(event) });
+  assert.ok(!events.some((event) => event.type === 'plan'));
+  assert.deepEqual(events.find((event) => event.type === 'complete')?.questions, questions);
+});
+
+test('a partially usable response does not create cases with placeholder expectations', async () => {
+  const gateway = model(() => ({ summary: '草稿', cases: [
+    { ...row, basis: snapshot.requirement }, { ...row, basis: snapshot.requirement, expected: '待确认' },
+  ] }));
+  const events: GenerationEvent[] = [];
+  await runGeneration({ model: gateway, materials: snapshot, signal: signal(), concurrency: 0, emit: (event) => events.push(event) });
+  const done = events.find((event) => event.type === 'complete')!;
+  assert.equal(readMindMap(done.mindMap!).cases.length, 1);
+  assert.match(done.summary, /未加入脑图/);
+});
+
+test('combining two explicit clauses keeps both checks without treating an omitted rule as evidence', async () => {
+  const requirement = '报告可导出 PDF，访客不能导出，文件名应包含报告日期。';
+  const events: GenerationEvent[] = [];
+  let calls = 0;
+  const gateway = model(() => {
+    calls++;
+    if (calls > 1) return { matches: [] };
+    return { summary: '导出', cases: [
+      { ...row, topic: '导出报告', basis: '报告可导出 PDF，文件名应包含报告日期。', steps: '导出报告', expected: '文件名包含报告日期' },
+      { ...row, topic: '批量下载', basis: '报告可导出 PDF，支持批量下载。' },
+    ] };
+  });
+  await runGeneration({ model: gateway, materials: { ...snapshot, requirement }, signal: signal(), concurrency: 0, emit: (e) => events.push(e) });
+  const done = events.find((event) => event.type === 'complete')!;
+  assert.deepEqual(readMindMap(done.mindMap!).cases.map((item) => item.topic), ['导出报告']);
+  assert.match(done.questions![0], /批量下载/);
+  assert.equal(calls, 2);
+});
+
+test('review checks single-sided ranges and switch effects within multi-rule sentences', async () => {
+  const requirement = '订单支持导出，时段为 09:00 至 18:00。可关闭导出提醒，导出仍可进行。';
+  const events: GenerationEvent[] = [];
+  let calls = 0;
+  const gateway = model((input) => {
+    calls++;
+    if (calls === 1) return { summary: '初稿', questions: ['时段外可导出吗？', '如何发送提醒？'], cases: [
+      { ...row, topic: '开启导出', basis: '订单支持导出' },
+      { ...row, topic: '时段内', steps: '10:00 导出', expected: '下载成功', basis: '时段为 09:00 至 18:00' },
+      { ...row, topic: '关闭提醒', steps: '关闭提醒后导出', expected: '下载成功', basis: '可关闭导出提醒，导出仍可进行' },
+    ] };
+    assert.deepEqual(JSON.parse(input).gaps, ['时段为 09:00 至 18:00', '可关闭导出提醒']);
+    return { matches: [], resolvedQuestions: ['时段外可导出吗？'], additions: [
+      { ...row, topic: '时段外', steps: '08:30 导出', expected: '导出未开始', basis: '时段为 09:00 至 18:00' },
+    ] };
+  });
+  await runGeneration({ model: gateway, materials: { ...snapshot, requirement }, signal: signal(), concurrency: 0, emit: (e) => events.push(e) });
+  assert.equal(calls, 2);
+  const done = events.find((event) => event.type === 'complete')!;
+  assert.equal(readMindMap(done.mindMap!).cases.length, 4);
+  assert.deepEqual(done.questions, ['如何发送提醒？']);
+});
+
+test('one explicitly named case keeps its quoted title in the tree and CSV', async () => {
+  for (const [instruction, title] of [
+    ['只生成一条 P1 用例，标题写“付款详情”', '付款详情'],
+    ['只生成一条用例，检查网页标题为“付款详情”', row.topic],
+  ]) {
+    const events: GenerationEvent[] = [];
+    const requirement = snapshot.requirement + instruction;
+    await runGeneration({ model: model(() => ({ summary: '完成', cases: [{ ...row, basis: requirement }] })),
+      materials: { ...snapshot, requirement }, signal: signal(), concurrency: 0, emit: (event) => events.push(event) });
+    const cases = readMindMap(events.find((event) => event.type === 'complete')!.mindMap!).cases;
+    assert.equal(cases[0].topic, title);
+    assert.ok(toCsv(cases).includes(title));
+  }
 });

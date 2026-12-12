@@ -7,17 +7,16 @@ import { acknowledgedWrite, newWorkspaceWriteId, workspaceSnapshot, writeWorkspa
 
 export function useSessionSave(
   session: SavedWorkspace, snapshot: WorkspaceSnapshot, onSaved: (summary: WorkspaceSummary) => void,
-  { initialWriteIds, initiallyDeleted = false, protectDraft, capture }: {
+  { initialWriteIds, initialBlock, capture }: {
     initialWriteIds?: string[];
-    initiallyDeleted?: boolean;
-    protectDraft?: boolean;
+    initialBlock?: 'deleted' | 'conflict';
     capture?: (snapshot: WorkspaceSnapshot) => WorkspaceSnapshot | undefined;
   } = {},
 ) {
   const [confirmed, setConfirmed] = useState(() => JSON.stringify(workspaceSnapshot(session)));
   const [error, setError] = useState('');
-  const [deleted, setDeleted] = useState(initiallyDeleted);
-  const targetDeleted = useRef(initiallyDeleted);
+  const [blocked, setBlocked] = useState(initialBlock);
+  const block = useRef(initialBlock);
   const [saving, setSaving] = useState(Boolean(initialWriteIds?.length));
   const serialized = useMemo(() => JSON.stringify(snapshot), [snapshot]);
   const version = useRef(session.version);
@@ -33,11 +32,11 @@ export function useSessionSave(
   const syncDraft = useCallback(() => {
     if (!mounted.current) return;
     const writeIds = [...previousPageWrites.current, ...(writing.current ? [writing.current] : [])];
-    const dirty = targetDeleted.current || latest.current.serialized !== lastSaved.current || writeIds.length > 0;
-    recoveryAvailable.current = !protectDraft && writeWorkspaceDraft(session.id, dirty ? {
+    const dirty = block.current || latest.current.serialized !== lastSaved.current || writeIds.length > 0;
+    recoveryAvailable.current = writeWorkspaceDraft(session.id, dirty ? {
       version: version.current, writeIds, snapshot: latest.current.snapshot,
     } : undefined);
-  }, [protectDraft, session.id]);
+  }, [session.id]);
 
   const flush = useCallback((value?: WorkspaceSnapshot, keepalive = false) => {
     clearTimeout(timer.current);
@@ -53,7 +52,7 @@ export function useSessionSave(
     }
 
     const save = async (retry = true): Promise<boolean> => {
-      if (targetDeleted.current) return false;
+      if (block.current) return false;
       const value = latest.current;
       if (value.serialized === lastSaved.current && !writing.current && !previousPageWrites.current.length) return true;
       const writeId = writing.current ??= newWorkspaceWriteId();
@@ -71,12 +70,6 @@ export function useSessionSave(
         setConfirmed(value.serialized);
         return true;
       } catch (cause) {
-        if (cause instanceof SessionRequestError && cause.status === 404) {
-          targetDeleted.current = true;
-          setDeleted(true);
-          syncDraft();
-          return false;
-        }
         if (retry && !keepalive && cause instanceof SessionRequestError && cause.status === 409) {
           const saved = await sessionRequest<SavedWorkspace>(session.id).catch(() => undefined);
           if (saved && acknowledgedWrite(saved, version.current, [...previousPageWrites.current, writeId])) {
@@ -89,6 +82,12 @@ export function useSessionSave(
             setConfirmed(lastSaved.current);
             return await save(false);
           }
+        }
+        if (cause instanceof SessionRequestError && (cause.status === 404 || cause.status === 409)) {
+          block.current = cause.status === 404 ? 'deleted' : 'conflict';
+          setBlocked(block.current);
+          syncDraft();
+          return false;
         }
         setError(cause instanceof Error ? cause.message : '会话保存失败，请重试');
         return false;
@@ -113,7 +112,7 @@ export function useSessionSave(
   useLayoutEffect(() => {
     latest.current = { snapshot, serialized };
     syncDraft();
-    if (!targetDeleted.current && (pending.current || writing.current || previousPageWrites.current.length || serialized !== lastSaved.current)) {
+    if (!block.current && (pending.current || writing.current || previousPageWrites.current.length || serialized !== lastSaved.current)) {
       timer.current = setTimeout(() => { void flush(); }, 250);
     }
     return () => clearTimeout(timer.current);
@@ -135,7 +134,7 @@ export function useSessionSave(
     };
     const warnBeforeLeaving = (event: BeforeUnloadEvent) => {
       captureEditor();
-      if (!recoveryAvailable.current && (targetDeleted.current || writing.current || previousPageWrites.current.length || latest.current.serialized !== lastSaved.current)) {
+      if (!recoveryAvailable.current && (block.current || writing.current || previousPageWrites.current.length || latest.current.serialized !== lastSaved.current)) {
         event.preventDefault();
         event.returnValue = '';
       }
@@ -155,5 +154,5 @@ export function useSessionSave(
     syncDraft();
     return id;
   }
-  return { status, error, deleted, flush, copyWriteId };
+  return { status, error, blocked, flush, copyWriteId };
 }

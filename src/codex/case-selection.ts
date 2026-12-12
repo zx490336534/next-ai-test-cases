@@ -33,8 +33,8 @@ export function boardSelection(state: BoardState, action: BoardAction): BoardSta
   }
   if (next.revision < previous.revision) return state;
   if (next.revision === previous.revision || !state.selectedIds.size) return { ...state, view };
-  if (previous.context !== next.context) {
-    return { view, selectedIds: new Set(), selectionNotice: '执行上下文已更改，请核对后重新选择用例。' };
+  if (previous.context !== next.context || previous.requirement !== next.requirement) {
+    return { view, selectedIds: new Set(), selectionNotice: '需求或执行上下文已更改，请核对后重新选择用例。' };
   }
   const checked = new Map(previous.cases.filter(({ id }) => state.selectedIds.has(id)).map((item) => [item.id, item]));
   const selectedIds = new Set<string>();

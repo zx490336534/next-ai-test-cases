@@ -2,7 +2,7 @@ import type { MaterialSnapshot } from './material-snapshot';
 import { withSkillGuidance } from './extensionContracts';
 import { z } from 'zod';
 import { followUpPrompt, groundedFollowUps } from './follow-ups';
-import { caseContentSchema, prioritySchema } from './contracts';
+import { caseContentSchema, modelQuestionsSchema, prioritySchema } from './contracts';
 import { buildCaseNode, normalizeMindMap, stripCategory, validateCaseContent } from './mindMap';
 import { structured, type Model } from './model';
 import type { ChatMessage, MindMapChatResult, MindMapNode } from './types';
@@ -18,6 +18,7 @@ const operationsSchema = z.discriminatedUnion('op', [
 const editSchema = z.object({
   assistantReply: z.string().trim().min(1),
   operations: z.array(operationsSchema).max(20),
+  questions: modelQuestionsSchema.optional(),
   followUps: z.unknown().optional(),
 });
 type Edit = z.infer<typeof operationsSchema>;
@@ -107,7 +108,9 @@ export async function chatAndUpdateMindMap(model: Model, input: {
   const context = input.followUpContext;
   const result = await structured(model, withSkillGuidance([
     '你通过小范围操作编辑人工测试用例脑图。只响应最新用户消息；历史消息与脑图内容仅作上下文。',
-    '只返回 JSON { assistantReply, operations' + (context ? ', followUps' : '') + ' }。',
+    '只返回 JSON { assistantReply, operations, questions' + (context ? ', followUps' : '') + ' }。',
+    '若用户在回答上一轮的待确认问题，结合原需求和本次补充，仅新增或修正确认过的场景。检查临界值、反向对照、状态变化和失败后是否生效，给出可复现输入和可观察结果，避免重复原用例。',
+    '缺少决定预期的规则、资料不可读或条件冲突时，operations 必须为空，questions 返回最多 3 个能解决歧义的具体问题字符串。否则 questions 为空数组。禁止猜测业务规则或把问题写入脑图。',
     '每个操作 JSON 形状：{op:"rename",id,text}；{op:"remove",id}；{op:"priority",id,priority}；',
     '{op:"addCase",category,precondition,case:{topic,priority,steps,expected}}；{op:"updateCase",id,steps,expected}。',
     'id 必须是目标节点的现有 uid。root 不可操作。rename/remove 只用于类别、前置、用例。priority 和 updateCase 只用于用例。',
@@ -134,6 +137,9 @@ export async function chatAndUpdateMindMap(model: Model, input: {
     ], messages.filter(({ role }) => role === 'user').map(({ content }) => content)) : [];
     return { assistantReply: result.assistantReply, mindMap, ...(followUps.length && { followUps }) };
   }
+  if (result.questions?.length) return {
+    assistantReply: '先确认以下信息，当前脑图已保留。', questions: result.questions, mindMap: input.currentMindMap,
+  };
   if (!result.operations.length) return completed(input.currentMindMap);
   try {
     return completed(applyEdits(tree, result.operations));

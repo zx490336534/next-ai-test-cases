@@ -76,7 +76,11 @@
 .cb-search input { flex: 1; min-width: 0; padding: .4rem 0; color: var(--cb-ink); }
 .cb-board .cb-search input:focus-visible { outline: none; }
 .cb-count { display: flex; justify-content: space-between; gap: .5rem; margin-block: .7rem .3rem; font-size: .75rem; color: var(--cb-muted); font-variant-numeric: tabular-nums; }
-.cb-count span { color: var(--cb-brand); }
+.cb-count { align-items: center; margin-block: .35rem; }
+.cb-count button, .cb-filter-note { border-radius: .4rem; padding: .35rem .55rem; color: var(--cb-brand); font-weight: 550; }
+.cb-count button:enabled:hover, .cb-count button[aria-pressed=true], .cb-filter-note { background: var(--cb-tint); }
+.cb-filter-note { max-width: 100%; margin-bottom: .5rem; font-size: .8rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cb-canvas { border: 1px solid var(--cb-line); border-radius: .65rem; overflow: hidden; }
 .cb-list { max-height: 18rem; overflow-y: auto; overscroll-behavior: contain; border-block: 1px solid var(--cb-line); }
 .cb-list:empty { display: none; }
 .cb-list li { display: flex; align-items: stretch; border-radius: .25rem; }
@@ -100,15 +104,12 @@
 .cb-detail dl { white-space: pre-wrap; overflow-wrap: anywhere; }
 .cb-detail dt { margin-top: .5rem; color: var(--cb-muted); font-size: .75rem; }
 .cb-submit { margin-top: 1rem; }
-.cb-submit label, .cb-dialog label { display: block; font-size: .875rem; font-weight: 580; }
+.cb-submit label { display: block; font-size: .875rem; font-weight: 580; }
 .cb-submit small { margin-left: .25rem; font-size: .75rem; font-weight: 400; color: var(--cb-muted); }
 .cb-field { display: block; width: 100%; min-width: 0; margin-top: .28rem; padding: .5rem .68rem; border: 1px solid var(--cb-line); border-radius: .5rem; background: white; font-size: 1rem; font-weight: 400; }
 .cb-feedback { margin: .5rem clamp(.8rem, 2cqi, 1.75rem) 1rem; font-size: .875rem; }
 .cb-feedback:empty { display: none; }
 .cb-run { border-block: 1px solid var(--cb-line); padding: .8rem 0; }
-.cb-dialog { margin: auto; width: min(32rem, calc(100% - 1.5rem)); max-height: 90dvh; overflow-y: auto; padding: 1.15rem; border: 1px solid var(--cb-line); border-radius: .85rem; color: var(--cb-ink); background: white; box-shadow: 0 1rem 4rem #25283d33; }
-.cb-dialog::backdrop { background: #25283d66; }
-.cb-dialog h2 { font-size: 1.15rem; }
 
 @container (width < 46rem) {
   .cb-heading { gap: .55rem; }

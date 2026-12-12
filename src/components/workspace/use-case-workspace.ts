@@ -6,7 +6,8 @@ import { useChat } from '@ai-sdk/react';
 import { DefaultChatTransport, generateId } from 'ai';
 import { recoverGeneration, rememberGeneration } from './generation-retry';
 import { useCallback, useMemo, useRef, useState } from 'react';
-import { conversationTranscript, recentMaterialSources, type ConversationMessage, type RetryRequest } from '@/lib/agent/conversation';
+import { maxRequirementLength } from '@/lib/agent/contracts';
+import { answeredRequirement, conversationTranscript, recentMaterialSources, type ConversationMessage, type RetryRequest } from '@/lib/agent/conversation';
 import type { Extensions } from '@/lib/agent/extensionContracts';
 import { normalizeMindMap, readMindMap, toCsv } from '@/lib/agent/mindMap';
 import type { ModelSettings } from '@/lib/agent/modelConfig';
@@ -14,7 +15,7 @@ import type { MindMapNode } from '@/lib/agent/types';
 import type { SavedWorkspace } from '@/lib/workspaces/types';
 
 type Pending = { retry: RetryRequest; extensions: Extensions; errors: string[] };
-type Run = { incomplete?: ConversationMessage; completed?: boolean; staleReply?: ConversationMessage; staleEdit?: boolean; startedAt: number; extensions: Extensions; atRevision: number; requirement: string; previous?: Pending; pending: Pending | null };
+type Run = { interruption?: string; incomplete?: ConversationMessage; completed?: boolean; staleReply?: ConversationMessage; staleEdit?: boolean; startedAt: number; extensions: Extensions; atRevision: number; requirement: string; previous?: Pending; pending: Pending | null };
 
 export function useCaseWorkspace(
   session: SavedWorkspace, settings: ModelSettings, extensions: Extensions,
@@ -57,6 +58,7 @@ export function useCaseWorkspace(
     onError(err) {
       let message = err.message;
       try { message = JSON.parse(message).error ?? message; } catch { /* Transport errors are plain text. */ }
+      if (active.current) active.current.interruption = message.slice(0, 300);
       setError(message);
     },
     onFinish({ message, isAbort, isError, isDisconnect }) {
@@ -64,6 +66,7 @@ export function useCaseWorkspace(
       if (!run) return;
       if (run.staleEdit) run.staleReply = message;
       if (message.metadata?.execution || !(isAbort || isError || isDisconnect)) return;
+      run.interruption ??= isAbort ? '已停止，当前脑图仍保留。' : '对话连接中断，请稍后重试。';
       run.incomplete = message;
     },
     onData(part) {
@@ -115,7 +118,8 @@ export function useCaseWorkspace(
     if (active.current || !text.trim()) return;
     const current = readEditor();
     if (current) commitMap(current);
-    const requirement = previous?.retry.requirement ?? text;
+    const generating = !!previous || !mapRef.current.children.length;
+    const requirement = previous?.retry.requirement ?? (generating ? answeredRequirement(chat.messages.at(-1), text) : text);
     const run: Run = {
       startedAt: performance.now(),
       extensions: previous?.extensions ?? extensions,
@@ -125,7 +129,6 @@ export function useCaseWorkspace(
       pending: previous?.retry.plan ? { ...previous, retry: { ...previous.retry, plan: { ...previous.retry.plan } }, errors: [] } : null,
     };
     active.current = run;
-    const generating = !!previous || !mapRef.current.children.length;
     const messageId = generateId();
     if (generating && !previous?.retry.plan) {
       rememberGeneration(session.id, { messageId, requirement, extensions: run.extensions });
@@ -137,7 +140,8 @@ export function useCaseWorkspace(
     setWarning('');
     try {
       await chat.sendMessage({ id: messageId, role: 'user', parts: [{ type: 'text', text }] }, {
-        body: { settings, extensions: run.extensions, currentMindMap: mapRef.current, selectedNodeId, retry: previous?.retry },
+        body: { settings, extensions: run.extensions, currentMindMap: mapRef.current, selectedNodeId, retry: previous?.retry,
+          ...(!previous && requirement !== text && { answeredRequirement: requirement }) },
       });
     } catch {
       setError('对话连接中断，请稍后重试。');
@@ -149,7 +153,7 @@ export function useCaseWorkspace(
       }
       if (run.incomplete) {
         const elapsedMs = Math.round(performance.now() - run.startedAt);
-        const finished = { ...run.incomplete, metadata: { ...run.incomplete.metadata, execution: { elapsedMs } } };
+        const finished = { ...run.incomplete, metadata: { ...run.incomplete.metadata, interruption: run.interruption, execution: { elapsedMs } } };
         chat.setMessages((messages) => messages.some(({ id }) => id === finished.id)
           ? messages.map((item) => item.id === finished.id ? finished : item)
           : [...messages, finished]);
@@ -195,6 +199,10 @@ export function useCaseWorkspace(
     const wantsRetry = /^(?:请)?(?:重试|重试生成|重新生成|再试一次)[。！!]?$/u.test(text.trim());
     if (wantsRetry && !availableRetry && !mindMap.children.length) {
       setError('没有可恢复的生成请求，请重新输入原需求。');
+      return false;
+    }
+    if (!wantsRetry && !mindMap.children.length && answeredRequirement(chat.messages.at(-1), text).length > maxRequirementLength) {
+      setError('原需求和补充内容合计超过 40,000 个字符，请精简补充内容或新建会话。');
       return false;
     }
     if (active.current) return false;

@@ -4,6 +4,7 @@ import { App } from '@modelcontextprotocol/ext-apps';
 import { CheckCircle2, ChevronRight, ClipboardList, FolderOpen, ListFilter, Pencil, Play, RefreshCw, Scan, Search, Workflow, ZoomIn, ZoomOut } from 'lucide-react';
 import { useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
+import { CaseEditor } from '../components/case-editor';
 import { MindMapView, type MindMapViewHandle } from '../components/mindmap/mindmap-view';
 import { buildMindMap, EMPTY_MAP, stripCategory } from '../lib/agent/mindMap';
 import type { TestCaseItem } from '../lib/agent/types';
@@ -43,7 +44,7 @@ function Board() {
   const [fallback, setFallback] = useState('');
   const [target, setTarget] = useState('');
   const [editing, setEditing] = useState<{ entry: TestCaseItem; revision: number }>();
-  const dialog = useRef<HTMLDialogElement>(null);
+  const [onlySelected, setOnlySelected] = useState(false);
   const map = useRef<MindMapViewHandle>(null);
 
   useEffect(() => {
@@ -63,6 +64,26 @@ function Board() {
 
   const suite = view?.suite;
   const run = view?.lastRun;
+  const [previous, setPrevious] = useState(suite);
+  if (previous !== suite) {
+    setPrevious(suite);
+    if (previous?.id !== suite?.id || previous?.context !== suite?.context || previous?.requirement !== suite?.requirement) {
+      setTarget('');
+      setFallback('');
+      setNotice('');
+      setFailure('');
+      setOnlySelected(false);
+    }
+    if (previous?.id !== suite?.id) {
+      setCategory('');
+      setQuery('');
+      setPane('map');
+      setActiveId('');
+      setEditing(undefined);
+    } else if (category && !suite?.cases.some((item) => stripCategory(item.category) === category)) {
+      setCategory('');
+    }
+  }
   const categories = useMemo(() => {
     const modules = new Map<string, number>();
     for (const entry of suite?.cases ?? []) {
@@ -71,17 +92,18 @@ function Board() {
     }
     return [...modules].map(([name, count], index) => ({ name, count, id: 'overview-module-' + index }));
   }, [suite]);
+  const checkedFilter = onlySelected ? selectedIds : undefined;
   const matching = useMemo(() => {
     const needle = query.trim().toLocaleLowerCase();
-    return suite?.cases.filter((item) => (!category || stripCategory(item.category) === category)
-      && (!needle || [item.topic, item.category, item.priority].some((label) => label.toLocaleLowerCase().includes(needle)))) ?? [];
-  }, [suite, category, query]);
-  const overview = !category && !query.trim() && (suite?.cases.length ?? 0) > 50 && categories.length > 1;
+    return suite?.cases.filter((item) => (!checkedFilter || checkedFilter.has(item.id)) && (!category || stripCategory(item.category) === category)
+      && (!needle || [item.topic, item.category, item.priority, item.precondition, item.steps, item.expected].some((label) => label.toLocaleLowerCase().includes(needle)))) ?? [];
+  }, [suite, category, query, checkedFilter]);
+  const overview = !onlySelected && !category && !query.trim() && (suite?.cases.length ?? 0) > 50 && categories.length > 1;
   const tree = useMemo(() => !suite ? null : overview ? {
     ...EMPTY_MAP,
     children: categories.map(({ name, count, id }) => ({ data: { text: name + '（' + count + '）', id, uid: id }, children: [] })),
   } : buildMindMap(matching, (entry) => entry.id), [suite, overview, categories, matching]);
-  const active = suite?.cases.find(({ id }) => id === activeId);
+  const active = matching.find(({ id }) => id === activeId);
   const allMatchingSelected = matching.length > 0 && matching.every(({ id }) => selectedIds.has(id));
   const scope = suite?.cases.map(({ id }) => id).filter((id) => selectedIds.has(id)) ?? [];
   const outcomes = useMemo(() => new Map(run?.outcomes.map((outcome) => [outcome.caseId, outcome])), [run]);
@@ -102,16 +124,6 @@ function Board() {
       const next = readView(result.structuredContent);
       if (!next) throw new Error('没有收到工作区数据');
       dispatch({ type: 'view', view: next });
-      if (next.suite.id !== suite?.id) {
-        setCategory('');
-        setQuery('');
-        setPane('map');
-        setTarget('');
-        setFallback('');
-        setActiveId('');
-      } else if (category && !next.suite.cases.some((item) => stripCategory(item.category) === category)) {
-        setCategory('');
-      }
       return true;
     } catch (error) {
       setFailure(error instanceof Error ? error.message : '操作失败');
@@ -125,17 +137,19 @@ function Board() {
     if (!active || !suite) return;
     setFailure('');
     setEditing({ entry: active, revision: suite.revision });
-    dialog.current?.showModal();
   }
 
-  async function save(form: HTMLFormElement) {
-    if (!suite || !editing || pending || !form.reportValidity()) return;
-    const data = new FormData(form);
-    const entry = Object.fromEntries(data.entries()) as CaseFields;
+  async function save(fields: CaseFields) {
+    if (!suite || !editing || pending) return;
+    const entry = Object.fromEntries(Object.entries(fields).filter(([key, value]) => {
+      const original = editing.entry[key as keyof CaseFields];
+      return value.trim() !== (key === 'topic' || key === 'category' ? original.replace(/[\r\n]/g, '') : original);
+    }));
+    if (!Object.keys(entry).length) { setEditing(undefined); return; }
     const changes = [{ action: 'update', caseId: editing.entry.id, entry }];
     if (await update('update_suite', { suiteId: suite.id, revision: editing.revision, changes })) {
       setNotice('已保存人工修改。');
-      dialog.current?.close();
+      setEditing(undefined);
     }
   }
 
@@ -239,8 +253,11 @@ function Board() {
                 <button className="cb-icon" type="button" title="放大脑图" aria-label="放大脑图" onClick={() => map.current?.zoomIn()}><ZoomIn /></button>
               </div>
             </div>
+            {(query.trim() || onlySelected) && <button type="button" className="cb-filter-note" onClick={() => { setQuery(''); setOnlySelected(false); }}>
+              {onlySelected && '仅看已选 '}{query.trim() && '搜索“' + query.trim() + '”'} · 清除
+            </button>}
             <div className="cb-canvas">
-              <MindMapView key={suite.id} ref={map} data={tree} readOnly compact onNodeClick={(nodeId) => {
+              {!matching.length ? <p className="cb-empty">没有匹配的用例，请调整执行范围中的筛选条件。</p> : <MindMapView key={suite.id} ref={map} data={tree} focusId={active?.id} readOnly compact onNodeClick={(nodeId) => {
                 if (overview) {
                   const match = categories.find(({ id }) => id === nodeId);
                   if (match) setCategory(match.name);
@@ -248,7 +265,7 @@ function Board() {
                 }
                 const item = matching.find(({ id }) => nodeId === id || nodeId.startsWith(id + '-'));
                 if (item) { setActiveId(item.id); setPane('cases'); }
-              }} />
+              }} />}
             </div>
             {overview && <p className="cb-meta mt-2">点击模块节点或使用模块选择器查看详细用例。</p>}
           </section>
@@ -264,9 +281,14 @@ function Board() {
             </div>
             <label className="cb-search">
               <Search aria-hidden="true" /><span className="sr-only">搜索用例</span>
-              <input type="search" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="搜索标题、模块或优先级" />
+              <input type="search" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="搜索用例、步骤、预期或优先级" />
             </label>
-            <p role="status" className="cb-count">显示 {matching.length} / {suite.cases.length} 条<span>已选 {scope.length} 条</span></p>
+            <p role="status" className="cb-count">显示 {matching.length} / {suite.cases.length} 条
+              <button type="button" aria-pressed={onlySelected} disabled={!scope.length && !onlySelected} onClick={() => {
+                setOnlySelected(!onlySelected);
+                setCategory('');
+                setQuery('');
+              }}>{onlySelected ? '查看全部 ' + suite.cases.length + ' 条' : '仅看已选（' + scope.length + '）'}</button></p>
             {selectionNotice && <p role="status" className="cb-meta mb-2">{selectionNotice}</p>}
             <ul className="cb-list">
               {matching.map((item) => (
@@ -278,7 +300,11 @@ function Board() {
                   </label>
                   <button type="button" aria-pressed={active?.id === item.id}
                     className="cb-item"
-                    onClick={() => { setActiveId(item.id); map.current?.locate(item.id); }}>
+                    onClick={() => {
+                      setActiveId(item.id);
+                      if (overview) setCategory(stripCategory(item.category));
+                      else map.current?.locate(item.id);
+                    }}>
                     <span className="cb-priority" data-priority={item.priority}>{item.priority}</span><span>{item.topic}</span>
                   </button>
                 </li>
@@ -334,36 +360,8 @@ function Board() {
         </div>
       </div>
 
-      <dialog ref={dialog} aria-labelledby="case-editor-title" onClose={() => setEditing(undefined)}
-        className="cb-dialog">
-        {editing && <form className="space-y-3" onSubmit={(event) => {
-          event.preventDefault();
-          void save(event.currentTarget);
-        }} onKeyDown={(event) => {
-          if (event.key === 'Enter' && !event.nativeEvent.isComposing && event.target instanceof HTMLInputElement) {
-            event.preventDefault();
-            void save(event.currentTarget);
-          }
-        }}>
-          <h2 id="case-editor-title" className="text-base font-semibold">编辑用例</h2>
-          <label className="block text-sm">标题<input className="cb-field" name="topic" defaultValue={editing.entry.topic} maxLength={200} required /></label>
-          <div className="grid grid-cols-[minmax(0,1fr)_5rem] gap-2">
-            <label className="block text-sm">类别<input className="cb-field" name="category" defaultValue={editing.entry.category} maxLength={120} required /></label>
-            <label className="block text-sm">优先级<select className="cb-field" name="priority" defaultValue={editing.entry.priority}>{['P0', 'P1', 'P2', 'P3'].map((value) => <option key={value}>{value}</option>)}</select></label>
-          </div>
-          <label className="block text-sm">前置条件<textarea className="cb-field" name="precondition" rows={2} defaultValue={editing.entry.precondition} maxLength={2000} required /></label>
-          <label className="block text-sm">测试步骤<textarea className="cb-field" name="steps" rows={4} defaultValue={editing.entry.steps} maxLength={8000} required /></label>
-          <label className="block text-sm">预期结果<textarea className="cb-field" name="expected" rows={4} defaultValue={editing.entry.expected} maxLength={8000} required /></label>
-          {failure && <p role="alert" className="text-sm text-red-700">{failure}</p>}
-          <div className="flex justify-end gap-2">
-            <button type="button" className="cb-button" onClick={() => dialog.current?.close()}>取消</button>
-            <button className="cb-primary" type="button" disabled={pending} onClick={(event) => {
-              const form = event.currentTarget.form;
-              if (form) void save(form);
-            }}>保存修改</button>
-          </div>
-        </form>}
-      </dialog>
+      {editing && <CaseEditor entry={editing.entry} save={save} pending={pending} error={failure}
+        close={() => { setEditing(undefined); setFailure(''); }} />}
     </main>
   );
 }

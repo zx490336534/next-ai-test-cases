@@ -31,7 +31,7 @@ export type GenerationEvent =
   | { type: 'plan'; modules: TestCaseModulePlan[]; sourceHash: string; mindMap: MindMapNode }
   | { type: 'module'; id: string; mindMap: MindMapNode }
   | { type: 'module-error'; id: string; message: string }
-  | { type: 'complete'; summary: string; mindMap?: MindMapNode; followUps?: FollowUp[] }
+  | { type: 'complete'; summary: string; mindMap?: MindMapNode; followUps?: FollowUp[]; questions?: string[] }
   | { type: 'error'; message: string };
 
 // This default favors the smaller call graph until a planned variant passes the evaluation gates.
@@ -54,8 +54,10 @@ export async function runGeneration(input: {
     emit({ type: 'activity', item: { id: 'generate', kind: 'step', label: '生成用例并校验结构', state: 'running' } });
     const result = await generateTestCases(model, materials, undefined, input.suggestFollowUps);
     signal.throwIfAborted();
-    emit({ type: 'activity', item: { id: 'generate', kind: 'step', label: '生成用例并校验结构', state: 'done', detail: result.cases.length + ' 条用例' } });
-    emit({ type: 'complete', summary: result.summary, mindMap: result.mindMap, followUps: result.followUps });
+    emit({ type: 'activity', item: { id: 'generate', kind: 'step', label: '生成用例并校验结构',
+      state: result.questions?.length ? 'warning' : 'done', detail: result.cases.length ? result.cases.length + ' 条用例' : '等待补充需求' } });
+    emit({ type: 'complete', summary: result.summary, mindMap: result.cases.length ? result.mindMap : undefined,
+      followUps: result.followUps, questions: result.questions });
     return;
   }
 
@@ -65,6 +67,7 @@ export async function runGeneration(input: {
   }
   let modules: TestCaseModulePlan[];
   let summary: string;
+  const questions = new Set<string>();
   if (retry) {
     modules = retry.modules;
     summary = '已处理失败模块。';
@@ -74,9 +77,14 @@ export async function runGeneration(input: {
     const result = await planTestCaseModules(model, materials);
     modules = result.modules;
     summary = result.summary;
+    result.questions?.forEach((question) => questions.add(question));
     emit({ type: 'activity', item: { id: 'plan', kind: 'step', label: '规划用例模块', state: 'done', detail: modules.length + ' 个模块' } });
   }
   signal.throwIfAborted();
+  if (!modules.length) {
+    emit({ type: 'complete', summary, questions: [...questions] });
+    return;
+  }
   emit({ type: 'plan', modules, sourceHash, mindMap: buildSkeleton(modules) });
   const queued = retry ? modules.filter(({ id }) => retry.failedIds.includes(id)) : modules;
   let nextIndex = 0;
@@ -91,6 +99,7 @@ export async function runGeneration(input: {
       try {
         const result = await generateModuleTestCases(model, materials, target, modules);
         signal.throwIfAborted();
+        result.questions?.forEach((question) => questions.add(question));
         emit({ type: 'module', id: target.id, mindMap: result.mindMap });
         emit({ type: 'activity', item: { ...activity, state: 'done', detail: result.cases.length + ' 条用例' } });
       } catch (error) {
@@ -103,5 +112,6 @@ export async function runGeneration(input: {
   }
   await Promise.all(Array.from({ length: Math.min(concurrency || 1, queued.length) }, worker));
   signal.throwIfAborted();
-  emit({ type: 'complete', summary: failureCount ? failureCount + ' 个模块生成失败，可单独重试。' : summary });
+  emit({ type: 'complete', summary: failureCount ? failureCount + ' 个模块生成失败，可单独重试。' : summary,
+    questions: [...questions].slice(0, 3) });
 }

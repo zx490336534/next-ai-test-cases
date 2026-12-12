@@ -2,6 +2,7 @@
 
 import { ArrowUpLeft, ChevronRight } from 'lucide-react';
 import type { FollowUp } from '@/lib/agent/follow-ups';
+import { numberPrefix } from '@/lib/agent/mindMap';
 import type { MindMapNode } from '@/lib/agent/types';
 
 export const requirementExamples = [
@@ -24,7 +25,7 @@ function contains(node: MindMapNode, phrase: string): boolean {
 }
 
 function excerpt(text: string | undefined) {
-  return text?.replace(/^\s*\d+[.．、:：)）]\s*/, '').trim().slice(0, 30);
+  return text?.replace(numberPrefix, '').trim().slice(0, 30);
 }
 
 export function showSuggestedPrompts(tree: MindMapNode, selection: string | null, followUps: FollowUp[] = []) {
@@ -62,14 +63,16 @@ export function ChatSuggestions({ tree, selection, blank, followUps, choose }: {
 }) {
   if (blank) {
     return (
-      <details className="group mb-2">
+      <details className="group mb-2" open>
         <summary className="flex w-fit cursor-pointer list-none items-center gap-1 rounded text-xs font-medium text-[#697084] hover:text-[#5752a3] focus-visible:outline-[#5752a3] [&::-webkit-details-marker]:hidden">
           需求示例 <ChevronRight className="size-3.5 group-open:rotate-90" aria-hidden="true" />
         </summary>
-        <div className="mt-1.5 flex flex-wrap gap-1.5">
+        <div className="mt-2 grid gap-1">
           {requirementExamples.map(({ label, text }) => (
             <button type="button" key={label} onClick={() => choose(text)}
-              className="rounded-md bg-[#f3f3f8] px-2.5 py-1.5 text-xs text-[#4d5068] hover:bg-[#eeedfb] hover:text-[#454080] focus-visible:outline-[#5752a3]">{label}</button>
+              className="flex min-h-10 items-center justify-between rounded-md px-2 text-left text-sm text-[#514c91] hover:bg-[#eeedfb] focus-visible:outline-[#5752a3]" title={text}>
+              {label}<ArrowUpLeft size={15} aria-hidden="true" />
+            </button>
           ))}
         </div>
       </details>

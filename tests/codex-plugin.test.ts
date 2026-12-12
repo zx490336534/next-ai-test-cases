@@ -53,6 +53,8 @@ test('a refreshed board keeps only cases whose steps and execution context the u
   const confirmed = boardSelection(refreshed, { type: 'check', cases: [updated.suite.cases[0]], checked: true });
   assert.equal(confirmed.selectedIds.size, 2);
   assert.equal(confirmed.selectionNotice, '');
+  const revised = { ...updated, suite: { ...updated.suite, revision: updated.suite.revision + 1, requirement: '改为撤销后仍可接受' } };
+  assert.equal(boardSelection(confirmed, { type: 'view', view: revised }).selectedIds.size, 0);
   const moved = store.update({
     suiteId: view.suite.id, revision: updated.suite.revision, changes: [], details: { context: '更换验收环境' },
   });

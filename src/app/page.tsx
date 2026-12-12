@@ -1,7 +1,9 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
-import { Check, GitBranch, Loader2, MessageSquare, PanelRightClose, Plus, Send, Workflow } from 'lucide-react';
+import { Check, GitBranch, Loader2, MessageCircleQuestion, MessageSquare, PanelRightClose, Plus, Send, Workflow } from 'lucide-react';
+import { CaseEditor } from '@/components/case-editor';
+import { applyEdits } from '@/lib/agent/chatEdits';
 import { CanvasControls, CanvasExport } from '@/components/workspace/canvas-controls';
 import { CanvasStart } from '@/components/workspace/canvas-start';
 import { MindMapView, type MindMapViewHandle } from '@/components/mindmap/mindmap-view';
@@ -33,6 +35,7 @@ export default function Page() {
   const [isHistoryOpen, setIsHistoryOpen] = useState(true);
   const [isChatOpen, setIsChatOpen] = useState(true);
   const [session, setSession] = useState<SavedWorkspace | null>(null);
+  const [openKey, setOpenKey] = useState(0);
   const [settings, setSettings] = useState<ModelSettings>({});
   const [extensions, setExtensions] = useState<Extensions>({});
   const [skillLibrary, setSkillLibrary] = useState<TextSkill[]>([]);
@@ -85,15 +88,16 @@ export default function Page() {
     select(await sessionRequest<SavedWorkspace>(id, id ? undefined : { method: 'POST' }));
   }
 
-  async function leaveDeletedSession(id: string, copy?: WorkspaceWrite) {
+  async function resolveDraft(id: string, copy?: WorkspaceWrite) {
     const list = await sessionRequest<WorkspaceSummary[]>();
-    const nextId = !copy && list[0]?.id;
+    const nextId = !copy && (list.find((item) => item.id === id) ?? list[0])?.id;
     const next = nextId ? await sessionRequest<SavedWorkspace>(nextId)
       : await sessionRequest<SavedWorkspace>(undefined, {
         method: 'POST', ...(copy && { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ version: 0, ...copy }) }),
       });
     if (copy) writeComposerDraft(next.id, readComposerDraft(id));
-    writeComposerDraft(id, '');
+    if (id !== next.id) writeComposerDraft(id, '');
+    else setOpenKey((value) => value + 1);
     setHistory(list);
     select(next);
     writeWorkspaceDraft(id);
@@ -141,16 +145,16 @@ export default function Page() {
     </main>
   );
 
-  return <Workspace key={session.id} session={session} settings={settings} setSettings={setSettings}
+  return <Workspace key={session.id + ':' + openKey} session={session} settings={settings} setSettings={setSettings}
     extensions={extensions} setExtensions={setExtensions} skillLibrary={skillLibrary} setSkillLibrary={setSkillLibrary}
-    openSession={openSession} leaveDeletedSession={leaveDeletedSession} history={history}
+    openSession={openSession} resolveDraft={resolveDraft} history={history}
     remember={remember} renameSession={renameSession} reorderSessions={reorderSessions} removeSession={removeSession}
     isHistoryOpen={isHistoryOpen} setIsHistoryOpen={setIsHistoryOpen} isChatOpen={isChatOpen} setIsChatOpen={setIsChatOpen} />;
 }
 
 function Workspace({
   session, settings, setSettings, extensions, setExtensions, skillLibrary, setSkillLibrary, history, openSession, remember, renameSession, reorderSessions, removeSession,
-  leaveDeletedSession, isHistoryOpen, setIsHistoryOpen, isChatOpen, setIsChatOpen,
+  resolveDraft, isHistoryOpen, setIsHistoryOpen, isChatOpen, setIsChatOpen,
 }: {
   session: SavedWorkspace;
   settings: ModelSettings;
@@ -160,7 +164,7 @@ function Workspace({
   skillLibrary: TextSkill[];
   setSkillLibrary: (skills: TextSkill[]) => void;
   openSession: (id?: string) => Promise<void>;
-  leaveDeletedSession: (id: string, copy?: WorkspaceWrite) => Promise<void>;
+  resolveDraft: (id: string, copy?: WorkspaceWrite) => Promise<void>;
   history: WorkspaceSummary[];
   remember: (item: WorkspaceSummary) => void;
   renameSession: (id: string, title: string) => Promise<void>;
@@ -180,8 +184,8 @@ function Workspace({
   const readEditor = useCallback(() => mindMapRef.current?.read(), []);
   const isEditorEditing = useCallback(() => mindMapRef.current?.isEditing() ?? false, []);
   const [draft] = useState(() => recoverWorkspaceDraft(session));
-  const [protectDraft, setProtectDraft] = useState(Boolean(draft.conflict));
-  const workspace = useCaseWorkspace({ ...session, ...draft.recovered?.snapshot }, settings, extensions, readEditor, isEditorEditing);
+  const localDraft = draft.recovered ?? draft.conflict;
+  const workspace = useCaseWorkspace({ ...session, ...localDraft?.snapshot }, settings, extensions, readEditor, isEditorEditing);
   const {
     mindMap, messages: messageList, error, setError, warning, stats: mindMapStats,
     progress: loadingMessage, exporting: loadingExportXmind, exportCsv, exportXmind,
@@ -202,10 +206,9 @@ function Workspace({
     const tree = finishActiveEdit();
     return tree ? { ...latest, mindMap: normalizeMindMap(tree) } : undefined;
   }, [finishActiveEdit]);
-  const persistence = useSessionSave(session, snapshot, remember, {
-    initialWriteIds: draft.recovered?.version === session.version ? draft.recovered.writeIds : undefined,
-    initiallyDeleted: !history.some(({ id }) => id === session.id),
-    protectDraft,
+  const persistence = useSessionSave(draft.conflict ? { ...session, version: draft.conflict.version } : session, snapshot, remember, {
+    initialWriteIds: draft.conflict?.writeIds ?? (draft.recovered?.version === session.version ? draft.recovered.writeIds : undefined),
+    initialBlock: draft.conflict ? 'conflict' : !history.some(({ id }) => id === session.id) ? 'deleted' : undefined,
     capture,
   });
   const title = history.find(({ id }) => id === session.id)?.title ?? session.title;
@@ -217,6 +220,8 @@ function Workspace({
     setInputState(text);
     setDraftStored(writeComposerDraft(session.id, text));
   }
+  const [adding, setAdding] = useState(false);
+  const [caseError, setCaseError] = useState('');
   const [manualCanvas, setManualCanvas] = useState(false);
   const [scalePercent, setScalePercent] = useState(100);
   const [isFullscreen, setIsFullscreen] = useState(false);
@@ -293,7 +298,7 @@ function Workspace({
   }
 
   async function switchSession(id?: string) {
-    if (loadingChat || switching) return;
+    if (loadingChat || switching || persistence.blocked) return;
     setSwitching(true);
     try {
       const current = finishActiveEdit() ?? readEditor();
@@ -317,12 +322,12 @@ function Workspace({
     }
   }
 
-  async function finishDeletedDraft(saveCopy: boolean) {
-    if (loadingChat || switching || (!saveCopy && !window.confirm('放弃本页草稿并打开其他会话？'))) return;
+  async function finishDraft(saveCopy: boolean) {
+    if (loadingChat || switching || (!saveCopy && !window.confirm('确认放弃本页尚未合并的修改？'))) return;
     const current = capture(snapshot) ?? snapshot;
     setSwitching(true);
     try {
-      await leaveDeletedSession(session.id, saveCopy ? { ...current, writeId: persistence.copyWriteId() } : undefined);
+      await resolveDraft(session.id, saveCopy ? { ...current, writeId: persistence.copyWriteId() } : undefined);
     } catch (cause) {
       if (saveCopy && cause instanceof SessionRequestError && cause.status === 409) persistence.copyWriteId(true);
       setError(cause instanceof Error ? cause.message : '无法打开会话，本页草稿仍保留');
@@ -351,13 +356,20 @@ function Workspace({
     if (workspace.send(input.trim(), selection ?? undefined)) setInput('');
   }
 
-  const suggestions = !loadingChat && !input.trim() ? (
+  const questions = messageList.at(-1)?.metadata?.questions;
+  const waitingForInput = isInitialState && !manualCanvas && (loadingChat || !!questions?.length);
+  const suggestions = !loadingChat && !questions?.length && !workspace.retry && !input.trim() ? (
     <ChatSuggestions tree={mindMap} selection={selection} blank={isInitialState} followUps={messageList.at(-1)?.metadata?.followUps} choose={fillSuggestion} />
   ) : null;
 
+  function downloadDraft() {
+    const recovered = { ...(capture(snapshot) ?? snapshot), ...(input && { unsentMessage: input }) };
+    download(new Blob([JSON.stringify(recovered, null, 2)], { type: 'application/json' }), 'workspace-draft.json');
+  }
+
   const showStart = isInitialState && !manualCanvas && !messageList.length && !loadingChat;
   function compose(example?: string) {
-    if (example) setInput(example);
+    if (example && !input) setInput(example);
     if (compact) selectView('chat');
     else setIsChatOpen(true);
     requestAnimationFrame(() => composerRef.current?.focus());
@@ -373,56 +385,87 @@ function Workspace({
             {standalone && <span className="edition">单文件版</span>}
           </div>
           <div className="masthead-actions">
+            {!persistence.blocked && persistence.status !== 'error' && <span role="status" className="save-status">
+              {persistence.status === 'saving'
+                ? <><Loader2 size={14} className="motion-safe:animate-spin" aria-hidden="true" />正在保存会话…</>
+                : <><Check size={14} aria-hidden="true" />会话已保存</>}
+            </span>}
             <ModelSettingsDialog settings={settings} onChange={setSettings} />
             <button type="button" className="new-session" aria-label="新建会话" title="新建会话"
-              disabled={loadingChat || switching} onClick={() => { void switchSession(); }}>
+              disabled={loadingChat || switching || !!persistence.blocked} onClick={() => { void switchSession(); }}>
               <Plus size={16} aria-hidden="true" /><span>新建会话</span>
             </button>
           </div>
         </header>
         {compact && <WorkspaceViews view={view} select={changeView} />}
-        {persistence.deleted && (
-          <div className="flex shrink-0 flex-wrap items-center gap-2 border-b bg-amber-50 px-3 py-2 text-xs text-amber-900">
-            <p role="alert">原会话已删除，本页改动保留为草稿。</p>
-            <Button type="button" variant="outline" size="sm" disabled={loadingChat || switching} onClick={() => void finishDeletedDraft(true)}>另存为新会话</Button>
-            <Button type="button" variant="outline" size="sm" onClick={() => {
-              const recovered = { ...(capture(snapshot) ?? snapshot), ...(input && { unsentMessage: input }) };
-              download(new Blob([JSON.stringify(recovered, null, 2)], { type: 'application/json' }), 'workspace-draft.json');
-            }}>下载当前草稿</Button>
-            <Button type="button" variant="outline" size="sm" disabled={loadingChat || switching} onClick={() => void finishDeletedDraft(false)}>放弃并离开</Button>
+        {(persistence.blocked || persistence.status === 'error') && (
+          <div className="save-alert">
+            <p role="alert">{persistence.blocked === 'conflict' ? '其他标签页已更新此会话。这里显示本页草稿，未覆盖新版本。'
+              : persistence.blocked === 'deleted' ? '原会话已删除，本页改动保留为草稿。' : persistence.error}</p>
+            {persistence.blocked ? <>
+              <Button type="button" size="sm" disabled={loadingChat || switching} onClick={() => void finishDraft(true)}>另存为新会话</Button>
+              <Button type="button" variant="outline" size="sm" disabled={loadingChat || switching} onClick={() => void finishDraft(false)}>
+                {persistence.blocked === 'deleted' ? '放弃并离开' : '放弃并读取新版'}
+              </Button>
+            </> : <Button type="button" variant="outline" size="sm" onClick={() => void persistence.flush()}>重试保存</Button>}
+            <Button type="button" variant="outline" size="sm" onClick={downloadDraft}>下载本页草稿</Button>
           </div>
         )}
-        {protectDraft && draft.conflict && (
-          <div className="flex shrink-0 flex-wrap items-center gap-2 border-b bg-amber-50 px-3 py-2 text-xs text-amber-900">
-            <p role="alert">会话已在其他标签页更新，本页保留了未合并的草稿。</p>
-            <Button type="button" variant="outline" size="sm" onClick={() => {
-              download(new Blob([JSON.stringify(draft.conflict?.snapshot, null, 2)], { type: 'application/json' }), 'workspace-draft.json');
-            }}>下载本页草稿</Button>
-            <Button type="button" variant="outline" size="sm" onClick={() => {
-              if (window.confirm('放弃本页未合并的草稿？')) {
-                writeWorkspaceDraft(session.id);
-                setProtectDraft(false);
-              }
-            }}>放弃本页草稿</Button>
-          </div>
-        )}
+        {error && !chatVisible && <div className="save-alert" role="alert">{error}</div>}
+        {adding && <CaseEditor close={() => setAdding(false)} error={caseError} save={(fields) => {
+          try {
+            const current = finishActiveEdit() ?? readEditor() ?? mindMap;
+            commitMap(applyEdits(current, [{
+              op: 'addCase', category: fields.category, precondition: fields.precondition.trim(), case: fields,
+            }]));
+            setAdding(false);
+          } catch (cause) {
+            setCaseError(cause instanceof Error ? cause.message : '无法添加用例，请检查填写内容。');
+          }
+        }} />}
         <div className="workspace-body">
           <WorkspacePanels
             compact={compact} view={view}
             expandHistory={() => togglePanel('history', true)}
             expandChat={() => togglePanel('chat', true)}
-            history={compact || isHistoryOpen ? <SessionHistory items={history} selected={session.id} disabled={loadingChat || switching}
+            history={compact || isHistoryOpen ? <SessionHistory items={history} selected={session.id} disabled={loadingChat || switching || !!persistence.blocked}
               select={(id) => { void switchSession(id); }} rename={renameSession} reorder={reorderSessions} remove={removeFromHistory}
               collapse={compact ? undefined : () => togglePanel('history', false)} /> : undefined}
             canvas={<section aria-label="脑图编辑区" className="canvas-pane">
               <div className="canvas-heading">
                 <div className="canvas-title"><GitBranch size={17} aria-hidden="true" /><h2 title={title}>{hasCases ? title : '用例脑图'}</h2></div>
-                {hasCases && <CanvasExport busy={loadingExportXmind} csv={exportCsv} xmind={exportXmind} />}
+                <div className="canvas-actions">
+                  <button type="button" className="add-case" disabled={loadingChat || switching} onClick={() => {
+                    commitActiveEdit();
+                    setCaseError('');
+                    setAdding(true);
+                  }}><Plus size={15} aria-hidden="true" />新增用例</button>
+                  {hasCases && <CanvasExport busy={loadingExportXmind} csv={exportCsv} xmind={exportXmind} />}
+                </div>
               </div>
-              {showStart ? <CanvasStart compose={compose} edit={() => setManualCanvas(true)} /> : <>
-                <div className="canvas-surface">
-                  <MindMapView ref={mindMapRef} data={mindMap} compact={compact} onChange={workspace.commitMap}
-                    readOnly={workspace.mode === 'generate' || switching} onScaleChange={setScalePercent} onSelectionChange={setSelection} />
+              {showStart ? <CanvasStart hasDraft={!!input} compose={compose} edit={() => setManualCanvas(true)} /> : <>
+                <div className="canvas-surface relative">
+                  {waitingForInput ? (
+                    <div className="mindmap-grid flex h-full overflow-auto p-4">
+                      <div className="m-auto max-w-md space-y-4 text-center" role="status">
+                        {loadingChat ? <>
+                          <Loader2 className="mx-auto text-primary motion-safe:animate-spin" aria-hidden="true" />
+                          <p>{loadingMessage || '正在分析需求…'}</p>
+                        </> : <>
+                          <MessageCircleQuestion className="mx-auto text-primary" size={32} aria-hidden="true" />
+                          <h3 className="text-xl font-semibold">还需确认 {questions?.length} 个问题</h3>
+                          <p className="text-sm leading-6 text-slate-600">补充规则后，将结合原需求继续生成用例。</p>
+                          <Button onClick={() => compose()}>补充需求</Button>
+                        </>}
+                      </div>
+                    </div>
+                  ) : <>
+                    {isInitialState && <p className="pointer-events-none absolute inset-x-4 top-5 z-10 text-center text-sm text-slate-600" role="status">
+                      点击「新增用例」填写步骤和预期，或选中根节点添加下级。
+                    </p>}
+                    <MindMapView ref={mindMapRef} data={mindMap} compact={compact} onChange={workspace.commitMap}
+                      readOnly={workspace.mode === 'generate' || switching} onScaleChange={setScalePercent} onSelectionChange={setSelection} />
+                  </>}
                 </div>
                 <div className="canvas-footer">
                   <div className="case-metrics" aria-label="用例统计">
@@ -430,8 +473,9 @@ function Workspace({
                     {(['P0', 'P1', 'P2', 'P3'] as const).filter((p) => mindMapStats.priorities[p]).map((p) =>
                       <span className={'priority-count priority-' + p} key={p}>{p} <b>{mindMapStats.priorities[p]}</b></span>)}
                   </div>
-                  <CanvasControls editor={mindMapRef} tree={mindMap} scale={scalePercent} readOnly={workspace.mode === 'generate' || switching}
-                    fullscreen={isFullscreen} toggleFullscreen={toggleFullscreen} />
+                  {!waitingForInput &&
+                    <CanvasControls editor={mindMapRef} tree={mindMap} scale={scalePercent} readOnly={workspace.mode === 'generate' || switching}
+                      fullscreen={isFullscreen} toggleFullscreen={toggleFullscreen} />}
                 </div>
               </>}
             </section>}
@@ -453,8 +497,9 @@ function Workspace({
                       {messageList.length === 0 ? (
                         <div className="chat-welcome">
                           <span className="chat-welcome-icon"><MessageSquare size={19} aria-hidden="true" /></span>
-                          <h3>描述你要验证的需求</h3>
-                          <p>{standalone ? '粘贴业务规则，或从需求示例开始。' : '粘贴业务规则或文档链接，也可以从需求示例开始。'}</p>
+                          <h3>{isInitialState ? '描述你要验证的需求' : '继续完善脑图'}</h3>
+                          <p>{!isInitialState ? '选中一个节点，告诉我想补充的场景或要修改的内容。'
+                            : standalone ? '粘贴业务规则，或选一个示例再修改。' : '粘贴业务规则或文档链接，也可以从示例开始。'}</p>
                         </div>
                       ) : (
                         messageList.map((message) => (
@@ -467,24 +512,24 @@ function Workspace({
                           {loadingMessage || '正在处理…'}
                         </div>
                       ) : null}
-                      {compact && suggestions}
+                      {(compact || !messageList.length) && suggestions}
                     </div>
                   </div>
 
                   <div className="workspace-composer min-w-0">
-                    {!compact && suggestions}
+                    {!compact && messageList.length > 0 && suggestions}
                     <Textarea
                       ref={composerRef}
-                      aria-label={isInitialState ? "需求正文" : "修改指令"}
-                      value={input}
+                      aria-label={questions?.length ? '补充需求' : isInitialState ? '需求正文' : '修改指令'}
+                      value={input} disabled={switching}
                       aria-invalid={excessLength > 0}
                       aria-describedby={excessLength > 0 ? 'message-length-error' : undefined}
                       onChange={(e) => setInput(e.target.value)}
                       onKeyDown={handleInputKeyDown}
                       className="composer-input min-h-20 resize-none rounded-lg text-base lg:text-sm"
                       placeholder={
-                        isInitialState
-                          ? compact ? '输入需求内容' : '输入需求，Enter 发送，Shift+Enter 换行'
+                        questions?.length ? '回答上方问题，或说明只验证已明确的部分' : isInitialState
+                          ? compact ? '输入需求内容' : '输入需求，Shift+Enter 换行'
                           : '输入修改指令，例如：删除某分支，新增 3 条边界用例'
                       }
                     />
@@ -494,16 +539,8 @@ function Workspace({
                         每条消息最多 {maxRequirementLength.toLocaleString('zh-CN')} 个字符，当前超出 {excessLength} 个。请缩短后发送。
                       </p>
                     )}
-                    {persistence.deleted ? <p role="status" className="mt-2 text-[11px] text-amber-800">原会话已删除，请另存本页草稿。</p> : persistence.status === 'error' ? (
-                      <div className="mt-2 flex items-center gap-2">
-                        <p role="alert" className="text-xs text-red-700">{persistence.error}</p>
-                        <Button type="button" variant="outline" size="sm" onClick={() => { void persistence.flush(); }}>重试保存</Button>
-                      </div>
-                    ) : <p role="status" className="save-status"><Check size={12} aria-hidden="true" />
-                      {persistence.status === 'saving' ? '正在保存会话…' : '会话已保存'}
-                    </p>}
                     {warning && <p role="status" className="mt-2 text-xs text-amber-800">{warning}</p>}
-                    {error && <p role="alert" className="mt-2 text-xs text-red-600">{error}</p>}
+                    {error && messageList.at(-1)?.metadata?.interruption !== error && <p role="alert" className="mt-2 text-xs text-red-600">{error}</p>}
                     {!loadingChat && workspace.retry && (
                       <div className="mt-2 rounded-lg border border-amber-200 bg-amber-50 p-2 text-xs text-amber-900">
                         {workspace.retry.errors.map((message) => <p key={message}>{message}</p>)}

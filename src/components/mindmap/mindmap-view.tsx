@@ -1,6 +1,6 @@
 'use client';
 
-import { forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type TouchEvent } from 'react';
+import { forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type TouchEvent } from 'react';
 import { ArrowDown, ArrowUp, CornerDownRight, Pencil, Plus, Trash2 } from 'lucide-react';
 import { EMPTY_MAP, normalizeMindMap } from '@/lib/agent/mindMap';
 import type { MindMapNode } from '@/lib/agent/types';
@@ -10,6 +10,7 @@ type Props = {
   onChange?: (data: MindMapNode) => void;
   readOnly?: boolean;
   compact?: boolean;
+  focusId?: string;
   onSelectionChange?: (id: string | null) => void;
   onNodeClick?: (id: string) => void;
   onScaleChange?: (scalePercent: number) => void;
@@ -130,22 +131,6 @@ type PriorityEditorState = {
   currentPriority: Priority;
 };
 
-function escapeHtml(value: string) {
-  return value
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#039;');
-}
-
-function unescapeHtml(value: string) {
-  if (typeof document === 'undefined') return value;
-  const textarea = document.createElement('textarea');
-  textarea.innerHTML = value;
-  return textarea.value;
-}
-
 function normalizePriority(value: unknown): Priority | null {
   if (typeof value !== 'string') return null;
   const priority = value.trim().toUpperCase();
@@ -154,13 +139,6 @@ function normalizePriority(value: unknown): Priority | null {
 
 function tagText(item: MindMapTagItem) {
   return typeof item === 'string' ? item : item?.text || item?.value || item?.name || String(item);
-}
-
-function nodeForEditor(node: MindMapNode): MindMapNode {
-  return {
-    data: { ...node.data, text: escapeHtml(node.data.text) },
-    children: node.children.map(nodeForEditor),
-  };
 }
 
 function asRawMindMapNode(node: unknown): RawMindMapNode {
@@ -181,7 +159,7 @@ function normalizeNodeFromMindMap(node: unknown): MindMapNode {
       : [];
   return {
     data: {
-      text: unescapeHtml(String(data.text || data.topic || '')),
+      text: String(data.text || data.topic || ''),
       ...(typeof data.uid === 'string' && { uid: data.uid }),
       ...(typeof data.id === 'string' && { id: data.id }),
       ...(normalizePriority(data.priority) && { priority: normalizePriority(data.priority)! }),
@@ -216,7 +194,7 @@ function firstVisibleCase(root: MindMapNodeLike) {
 }
 
 export const MindMapView = forwardRef<MindMapViewHandle, Props>(function MindMapView(
-  { data, onChange, onScaleChange, onSelectionChange, onNodeClick, readOnly = false, compact = false },
+  { data, onChange, onScaleChange, onSelectionChange, onNodeClick, readOnly = false, compact = false, focusId },
   ref,
 ) {
   const gestureRef = useRef<{ x: number; y: number; distance: number | null } | null>(null);
@@ -232,13 +210,12 @@ export const MindMapView = forwardRef<MindMapViewHandle, Props>(function MindMap
   const showingCasesRef = useRef(false);
   const programmaticUpdateRef = useRef(false);
   const pendingView = useRef<'reading' | 'overview' | null>('reading');
+  const pendingFocus = useRef(focusId);
   const [selection, setSelection] = useState<{ root: boolean; count: number } | null>(null);
   const [renderError, setRenderError] = useState<string | null>(null);
   const [priorityEditor, setPriorityEditor] = useState<PriorityEditorState | null>(null);
   const [focusedTool, setFocusedTool] = useState('rename');
 
-  const normalizedData = useMemo(() => nodeForEditor(data || EMPTY_MAP), [data]);
-  const normalizedDataRef = useRef(normalizedData);
   const readOnlyRef = useRef(readOnly);
   useLayoutEffect(() => {
     onChangeRef.current = onChange;
@@ -246,10 +223,18 @@ export const MindMapView = forwardRef<MindMapViewHandle, Props>(function MindMap
     onSelectionChangeRef.current = onSelectionChange;
     onNodeClickRef.current = onNodeClick;
     currentDataRef.current = data || EMPTY_MAP;
-    normalizedDataRef.current = normalizedData;
+  }, [data, onChange, onScaleChange, onSelectionChange, onNodeClick]);
+  useLayoutEffect(() => {
     readOnlyRef.current = readOnly;
     instanceRef.current?.setMode?.(readOnly ? 'readonly' : 'edit');
-  }, [data, normalizedData, onChange, onScaleChange, onSelectionChange, onNodeClick, readOnly]);
+  }, [readOnly]);
+
+  useEffect(() => {
+    if (!priorityEditor) return;
+    const close = (event: KeyboardEvent) => { if (event.key === 'Escape') setPriorityEditor(null); };
+    document.addEventListener('keydown', close);
+    return () => document.removeEventListener('keydown', close);
+  }, [priorityEditor]);
 
   const read = useCallback(() => {
     if (!instanceRef.current) return undefined;
@@ -270,14 +255,14 @@ export const MindMapView = forwardRef<MindMapViewHandle, Props>(function MindMap
     const shallow = root?.children?.every((moduleNode) => !moduleNode.children?.length);
     if (mode === 'reading' && view.scale && view.scale < (shallow ? 0.75 : 0.9)) {
       view.setScale?.(1);
-      const firstCase = canvas.width < 560 && root ? firstVisibleCase(root) : undefined;
-      if (firstCase) {
+      const firstCase = root && firstVisibleCase(root);
+      const bounds = rootElement.getBoundingClientRect();
+      if (firstCase && (canvas.width < 680 || firstCase.bounds.right - bounds.left > canvas.width - 48)) {
         const { bounds, step } = firstCase;
         const firstRow = step && bounds.bottom - step.top < canvas.height * 0.65 ? Math.min(bounds.top, step.top) : bounds.top;
         view.translateXY?.(canvas.left + 14 - bounds.left, canvas.top + canvas.height * 0.24 - firstRow);
         return;
       }
-      const bounds = rootElement.getBoundingClientRect();
       const rootY = bounds.top + bounds.height / 2;
       const modules = (root?.children ?? []).flatMap(({ group }) => {
         const rect = (group?.node ?? group?.el)?.getBoundingClientRect();
@@ -307,12 +292,11 @@ export const MindMapView = forwardRef<MindMapViewHandle, Props>(function MindMap
   const applyData = useCallback((nextData: MindMapNode, resetView = false) => {
     if (!instanceRef.current) return;
 
-    const mindMapData = nodeForEditor(nextData);
     const hasChildren = nextData.children.length > 0;
     const firstContent = !showingCasesRef.current && hasChildren;
     showingCasesRef.current = hasChildren;
     resetView ||= firstContent;
-    const nextJson = JSON.stringify(mindMapData);
+    const nextJson = JSON.stringify(nextData);
     if (nextJson === lastSyncedJsonRef.current && !resetView) return;
 
     programmaticUpdateRef.current = true;
@@ -320,7 +304,7 @@ export const MindMapView = forwardRef<MindMapViewHandle, Props>(function MindMap
       if (resetView) {
         pendingView.current = 'reading';
       }
-      if (nextJson !== lastSyncedJsonRef.current) instanceRef.current.updateData?.(mindMapData);
+      if (nextJson !== lastSyncedJsonRef.current) instanceRef.current.updateData?.(structuredClone(nextData));
       else if (resetView) frameCanvas('reading');
       lastSyncedJsonRef.current = nextJson;
     } finally {
@@ -421,11 +405,12 @@ export const MindMapView = forwardRef<MindMapViewHandle, Props>(function MindMap
         if (disposed || !container.getBoundingClientRect().width || !container.getBoundingClientRect().height) return;
 
         container.replaceChildren();
-        const initialData = normalizedDataRef.current;
+        // The plain-text renderer escapes its own editor input and mutates the tree it receives.
+        const initialData = currentDataRef.current;
         pendingView.current = 'reading';
         instanceRef.current = new MindMap({
           el: container,
-          data: initialData,
+          data: structuredClone(initialData),
           readonly: readOnlyRef.current,
           theme: 'default',
           themeConfig: {
@@ -466,7 +451,7 @@ export const MindMapView = forwardRef<MindMapViewHandle, Props>(function MindMap
           if (programmaticUpdateRef.current || readOnlyRef.current) return;
           const nextData = read();
           if (!nextData) return;
-          const json = JSON.stringify(nodeForEditor(nextData));
+          const json = JSON.stringify(nextData);
           if (json === lastSyncedJsonRef.current) return;
           lastSyncedJsonRef.current = json;
           onChangeRef.current?.(nextData);
@@ -491,6 +476,11 @@ export const MindMapView = forwardRef<MindMapViewHandle, Props>(function MindMap
 
         const handleNodeTreeRenderEnd = () => {
           if (pendingView.current) frameCanvas(pendingView.current);
+          const id = pendingFocus.current;
+          if (id) {
+            pendingFocus.current = undefined;
+            instance.execCommand?.('GO_TARGET_NODE', id);
+          }
         };
 
         const handleNodeTagClick = (node: MindMapNodeLike, item: MindMapTagItem) => {
@@ -575,10 +565,15 @@ export const MindMapView = forwardRef<MindMapViewHandle, Props>(function MindMap
   }, [frameCanvas, read, syncScale]);
 
   useEffect(() => {
-    if (!instanceRef.current) return;
-    const nextJson = JSON.stringify(nodeForEditor(data || EMPTY_MAP));
-    if (nextJson !== lastSyncedJsonRef.current) applyData(data || EMPTY_MAP);
-  }, [applyData, data]);
+    if (!instanceRef.current) {
+      pendingFocus.current = focusId;
+      return;
+    }
+    if (JSON.stringify(data || EMPTY_MAP) !== lastSyncedJsonRef.current) {
+      pendingFocus.current = focusId;
+      applyData(data || EMPTY_MAP, !!onNodeClickRef.current && !focusId);
+    }
+  }, [applyData, data, focusId]);
 
   function trackGesture(event: TouchEvent<HTMLDivElement>) {
     const [first, second] = Array.from(event.touches);
@@ -661,7 +656,8 @@ export const MindMapView = forwardRef<MindMapViewHandle, Props>(function MindMap
         </div>
       ) : null}
       <div ref={containerRef} className="h-full w-full touch-none" aria-label="测试用例脑图画布"
-        onPointerDownCapture={cancelPendingView} onWheelCapture={cancelPendingView}
+        onPointerDownCapture={() => { cancelPendingView(); setPriorityEditor(null); }}
+        onWheelCapture={() => { cancelPendingView(); setPriorityEditor(null); }}
         onTouchStart={trackGesture} onTouchMove={trackGesture} onTouchEnd={trackGesture} onTouchCancel={trackGesture} />
       {compact && !selection && (
         <p className="pointer-events-none absolute bottom-2 right-2 rounded-md bg-white/90 px-2 py-1 text-xs text-slate-600 [@media(pointer:fine)]:hidden">

@@ -32,6 +32,7 @@ export type MindMapNode = {
 
 export type TestCaseAgentResult = {
   summary: string;
+  questions?: string[];
   followUps?: FollowUp[];
   cases: TestCaseItem[];
   mindMap: MindMapNode;
@@ -39,12 +40,14 @@ export type TestCaseAgentResult = {
 
 export type TestCasePlanResult = {
   summary: string;
+  questions?: string[];
   modules: TestCaseModulePlan[];
   mindMap: MindMapNode;
 };
 
 export type ModuleTestCaseResult = {
   summary: string;
+  questions?: string[];
   module: TestCaseModulePlan;
   cases: TestCaseItem[];
   mindMap: MindMapNode;
@@ -59,6 +62,7 @@ export type ChatMessage = {
 
 export type MindMapChatResult = {
   assistantReply: string;
+  questions?: string[];
   followUps?: FollowUp[];
   mindMap: MindMapNode;
 };

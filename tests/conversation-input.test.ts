@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { recoverGeneration, rememberGeneration } from '../src/components/workspace/generation-retry';
-import { conversationTranscript, type ConversationMessage } from '../src/lib/agent/conversation';
+import { answeredRequirement, conversationTranscript, type ConversationMessage } from '../src/lib/agent/conversation';
 import { conversationSchema, streamConversation } from '../src/lib/agent/conversation-run';
 import { maxRequirementLength, requirementSchema } from '../src/lib/agent/contracts';
 import { EMPTY_MAP } from '../src/lib/agent/mindMap';
@@ -32,7 +32,7 @@ test('a single-pass retry passes the original requirement and selected sources t
   t.mock.method(globalThis, 'fetch', async (_url: unknown, init: RequestInit) => {
     modelRequirement = JSON.parse(JSON.parse(String(init.body)).messages[1].content).requirement;
     return Response.json({ choices: [{ message: { content: JSON.stringify({
-      summary: '已生成', cases: [{ id: '1', category: '登录', precondition: '已注册', topic: '密码错误',
+      summary: '已生成', cases: [{ id: '1', basis: original, category: '登录', precondition: '已注册', topic: '密码错误',
         priority: 'P1', steps: '输入错误密码', expected: '显示密码错误' }],
     }) } }] });
   });
@@ -90,4 +90,44 @@ test('normal mode accepts configured external origins and loopback aliases and k
   assert.throws(() => checkRequestOrigin(request('https://cases.example.test:8443', 'cases.example.test:8443')), /同源/);
   process.env.TEST_CASES_LOOPBACK = '1';
   assert.throws(() => checkRequestOrigin(request('https://cases.example.test', 'cases.example.test')), /回环/);
+});
+
+test('clarification survives a saved conversation and retains user facts separately from model questions', async (t) => {
+  const original = '优惠券每个账号的限领数量未定。';
+  const question = '每个账号限领几张？';
+  const answer = '每个账号限领 2 张，超出拒绝。';
+  const requests: Record<string, string>[] = [];
+  t.mock.method(globalThis, 'fetch', async (_url: unknown, init: RequestInit) => {
+    const input = JSON.parse(JSON.parse(String(init.body)).messages[1].content);
+    requests.push(input);
+    const result = requests.length === 1 ? { summary: '待确认', cases: [], questions: [{ text: question }] } : {
+      summary: '完成', cases: [{ id: '1', topic: '超出上限', category: '优惠券', priority: 'P1', precondition: '已领取 2 张',
+        basis: answer, checks: [{ action: '再次领取', expected: '拒绝领取' }] }],
+    };
+    return Response.json({ choices: [{ message: { content: JSON.stringify(result) } }] });
+  });
+  async function turn(history: ConversationMessage[]) {
+    const last = conversationTranscript(history);
+    const text = last.messages.at(-1)!.content;
+    const merged = answeredRequirement(history.at(-2), text);
+    const input = conversationSchema.parse({ ...last, currentMindMap: EMPTY_MAP, ...(merged !== text && { answeredRequirement: merged }) });
+    const response = streamConversation(input, { baseUrl: 'https://fixture.invalid/v1', model: 'demo', apiKey: 'fixture' },
+      new AbortController().signal, { readsLinks: false, resolveSkills: async () => [],
+        collectMaterials: async (requirement) => ({ requirement, documents: [], missing: 0 }) });
+    return (await response.text()).split('\n').filter((line) => line.startsWith('data: {')).map((line) => JSON.parse(line.slice(6)));
+  }
+  const initial = message(original);
+  const first = await turn([initial]);
+  assert.equal(first.find((chunk) => chunk.data?.type === 'complete').data.mindMap, undefined);
+  const metadata = first.find((chunk) => chunk.type === 'finish').messageMetadata;
+  assert.deepEqual(metadata.questions, [question]);
+  const { validateWorkspaceSave } = await import('../src/lib/workspaces/validation');
+  const { snapshot } = await validateWorkspaceSave({ version: 0, mindMap: EMPTY_MAP, messages: [
+    initial, { id: 'reply', role: 'assistant', parts: [{ type: 'text', text: '请确认' }], metadata },
+  ] });
+  const second = await turn([...snapshot.messages, message(answer)]);
+  assert.equal(requests[1].requirement, original + '\n用户补充：' + answer);
+  assert.ok(requests[1].previousQuestion.includes(question));
+  assert.equal(second.find((chunk) => chunk.data?.type === 'complete').data.mindMap.children.length, 1);
+  assert.equal(second.find((chunk) => chunk.type === 'finish').messageMetadata.pendingRequirement, undefined);
 });

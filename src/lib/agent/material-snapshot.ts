@@ -15,6 +15,7 @@ export const materialSourcesSchema = z.array(sourceSchema).max(materialLimit);
 export type MaterialSource = z.infer<typeof sourceSchema>;
 export type MaterialSnapshot = {
   requirement: string;
+  previousQuestion?: string;
   documents: { url: string; text: string; range?: MaterialSource['range'] }[];
   missing: number;
   skills?: TextSkill[];

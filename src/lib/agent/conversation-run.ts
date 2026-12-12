@@ -13,6 +13,7 @@ import { type ModelConfig, modelRequestSchema } from './modelConfig';
 export const conversationSchema = chatRequestSchema.merge(modelRequestSchema).extend({
   extensions: extensionsSchema.optional(),
   originalRequirement: requirementSchema.optional(),
+  answeredRequirement: requirementSchema.optional(),
   materialSources: materialSourcesSchema.optional(),
   selectedNodeId: z.string().max(300).optional(),
   retry: z.object({ requirement: requirementSchema, plan: retrySchema.optional() }).optional(),
@@ -37,6 +38,8 @@ export function streamConversation(
     async execute({ writer }) {
       const start = performance.now();
       let followUps: FollowUp[] | undefined;
+      let questions: string[] | undefined;
+      let pendingRequirement: string | undefined;
       let materialSources: MaterialSource[] = [];
       function finish(finishReason: 'stop' | 'error') {
         const { calls, reported, totalTokens, detailed, inputTokens, outputTokens } = model.usage;
@@ -45,6 +48,7 @@ export function streamConversation(
           finishReason,
           messageMetadata: {
             ...(followUps?.length && { followUps }),
+            ...(questions?.length && { questions, pendingRequirement }),
             ...(materialSources.length && { materialSources }),
             execution: {
               elapsedMs: Math.round(performance.now() - start),
@@ -78,7 +82,7 @@ export function streamConversation(
       writer.write({ type: 'start' });
       try {
         const editing = input.currentMindMap.children.length > 0 && !input.retry;
-        const requirement = input.retry?.requirement ?? input.messages.at(-1)!.content;
+        const requirement = input.retry?.requirement ?? (!editing && input.answeredRequirement || input.messages.at(-1)!.content);
         const hasNewLinks = requirementLinks(requirement).length > 0;
         const previous = editing && sources.readsLinks && (hasNewLinks || materialReadIntent(requirement))
           ? input.materialSources ?? [] : [];
@@ -99,7 +103,9 @@ export function streamConversation(
             if (range) detail.push(new URL(url).hostname + ' 本轮读取第 ' + (range.start + 1) + ' 至 ' + range.end + ' 个字符，共 ' + range.total + ' 个字符');
           }
           if (partial.length) {
-            const message = '本轮仅使用了部分文档内容。可发送“继续读原文”查看下一段，或“读取原文末尾”核对末段。';
+            const message = partial.some(({ range }) => range && range.end < range.total)
+              ? '本轮仅使用了部分文档内容。可发送“继续读原文”查看下一段，或“读取原文末尾”核对末段。'
+              : '本轮已读到文档末尾。可发送“读取原文开头”核对首段。';
             detail.push(message);
             emitData({ type: 'warning', message });
           }
@@ -116,6 +122,7 @@ export function streamConversation(
           trace({ ...step, state: 'done', detail: '已返回节点修改建议或澄清' });
           emitData({ type: 'edit', mindMap: update.mindMap });
           followUps = update.followUps;
+          questions = update.questions;
           text(update.assistantReply);
         } else {
           function emit(event: GenerationEvent) {
@@ -124,10 +131,14 @@ export function streamConversation(
               emitData(event);
               if (event.type === 'complete') {
                 followUps = event.followUps;
-                text(event.summary || '用例脑图已生成。');
+                questions = event.questions;
+                if (questions?.length && !event.mindMap && !input.currentMindMap.children.length) pendingRequirement = requirement;
+                text(event.summary || (questions?.length ? '请补充以下信息。' : '用例脑图已生成。'));
               }
             }
           }
+          const previous = input.messages.at(-2);
+          if (input.answeredRequirement && previous?.role === 'assistant') materials.previousQuestion = previous.content;
           await runGeneration({ model, materials, concurrency: generationConcurrency, retry: input.retry?.plan, signal, emit, suggestFollowUps: true });
         }
         finish('stop');

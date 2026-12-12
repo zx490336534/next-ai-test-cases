@@ -5,7 +5,7 @@ type Priority = TestCaseItem['priority'];
 export const EMPTY_MAP: MindMapNode = { data: { text: '@测试用例', id: 'root', uid: 'root' }, children: [] };
 const preconditionTag = '前置';
 const priorityPrefix = /^\s*(?:\[\s*(P[0-3])\s*\]|(P[0-3])(?=\s|[-:：]|$))\s*[-:：]?\s*/i;
-const numberPrefix = /^\s*(\d+)\s*[.．、:：)）]\s*/;
+export const numberPrefix = /^\s*(\d+)\s*(?:[.．:：](?!\d)|[、)）])\s*/;
 
 function parsePriority(value: string): Priority | undefined {
   return priorities.find((priority) => priority === value.trim().toUpperCase());
@@ -16,7 +16,8 @@ export function stripCategory(text: string) {
 }
 
 function isMapRoot(root: MindMapNode) {
-  return root.data.text.trim().startsWith('@') || root.children.some((child) => child.data.text.trim().startsWith('@'));
+  return (root.data.uid || root.data.id) === 'root' || root.data.text.trim().startsWith('@')
+    || root.children.some((child) => child.data.text.trim().startsWith('@'));
 }
 
 export function normalizeMindMap(root: MindMapNode): MindMapNode {
@@ -52,7 +53,7 @@ export function normalizeMindMap(root: MindMapNode): MindMapNode {
       children: children.map((child, index) => visit(child, depth + 1, path + '-' + (index + 1))),
     };
   }
-  return visit(root, isMapRoot(root) ? 0 : 1, 'root');
+  return isMapRoot(root) ? visit(root, 0, 'root') : visit(root, 1, 'module-1');
 }
 
 function numberedLines(value: string) {
@@ -74,7 +75,7 @@ export function validateCaseContent<T extends Pick<TestCaseItem, 'topic' | 'step
       return body && result.body && (number === undefined || number === index + 1)
         && (result.number === undefined || result.number === index + 1);
     });
-  if (!paired || !item.topic.trim() || expectedRows.some(({ body }) => /^(期望结果\s*\d*|符合预期|系统返回与需求一致的结果)[。.]?$/.test(body))) {
+  if (!paired || !item.topic.trim() || expectedRows.some(({ body }) => /^(期望结果\s*\d*|符合预期|系统返回与需求一致的结果|待确认|待定|按需求处理|功能正常|TBD)[。.！!]?$/i.test(body))) {
     throw new Error('用例的步骤和可观察的预期结果必须逐条配对');
   }
   const format = (rows: typeof stepRows) => rows.map(({ body }, index) => (index + 1) + '. ' + body).join('\n');

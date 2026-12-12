@@ -10,6 +10,7 @@ import { DELETE as deleteSession, GET as getSession, PATCH as renameSession, PUT
 import { deletedWorkspaceDraft, newWorkspaceWriteId, readComposerDraft, recoverWorkspaceDraft, workspaceSnapshot, writeComposerDraft, writeWorkspaceDraft } from '../src/components/workspace/workspace-draft';
 import { buildCategoryNode, EMPTY_MAP, normalizeMindMap } from '../src/lib/agent/mindMap';
 import { validateWorkspaceSave } from '../src/lib/workspaces/validation';
+import { titleFor } from '../src/lib/workspaces/title';
 import { openWorkspaceStore, workspaceStore } from '../src/lib/workspaces/store';
 import type { WorkspaceSnapshot } from '../src/lib/workspaces/types';
 
@@ -23,6 +24,12 @@ const snapshot: WorkspaceSnapshot = {
   ],
   mindMap: { ...EMPTY_MAP, children: [{ data: { text: '@邀请模块', uid: 'invites' }, children: [] }] },
 };
+
+test('history distinguishes manual maps without requiring a chat message', () => {
+  assert.equal(titleFor({ messages: [], mindMap: EMPTY_MAP }), '新会话');
+  assert.equal(titleFor({ ...snapshot, messages: [] }), '邀请模块');
+  assert.equal(titleFor(snapshot), '团队邀请验收');
+});
 
 test('SQLite reopens saved chat and map, lists only the owner’s sessions, and rejects a stale write', async () => {
   const folder = await mkdtemp(join(tmpdir(), 'case-workspaces-store-'));
